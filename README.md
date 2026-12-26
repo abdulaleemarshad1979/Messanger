@@ -9,9 +9,9 @@ Every installed copy also relays SOS and ACK packets, so a three-phone chain wor
 | 2. Compatible multi-hop SOS (relay phone has the app) | Implemented. **Not yet tested on phones.** |
 | 3. Automatic multi-hop SOS through a phone without the app | No mechanism exists on stock Android (see [docs/RESEARCH.md](docs/RESEARCH.md)). The only no-app path is the manual hotspot, which is testable with this build. |
 
-## Update 0.2 – 0.8 (built and unit-tested, **not yet tested on phones**)
+## Update 0.2 – 0.9 (built and unit-tested, **not yet tested on phones**)
 
-Install the same version on **every** phone: the packet format changed in 0.3 and again in 0.8, and builds with different formats drop each other's packets. APKs are in `releases/`.
+Install the same version on **every** phone: the packet format changed in 0.3, 0.8, 0.9 and again in 0.10, and builds with different formats drop each other's packets. APKs are in `releases/`.
 
 | APK | Change | Check on phones |
 |---|---|---|
@@ -22,6 +22,14 @@ Install the same version on **every** phone: the packet format changed in 0.3 an
 | `0.6-voice-playback` | Playback was reported not working. Voice now plays on the alarm stream (likely cause, **unconfirmed**) and logs size and duration. | On the admin: tap "Play voice message", check sound and the log line. |
 | `0.7-calls` | Live two-way call: user taps "Call admin", admin taps "Call back" on a card. Silent recordings are no longer sent. | Call both ways, direct first, then through a relay. Note delay, gaps and the packet counters. |
 | `0.8-mesh` | Routing to the nearest admin, admin text replies, queued Nearby connections, backoff re-sends, shorter call buffer. | **Update every phone.** See below. |
+| `0.9.1-voice-fallback` | Each call packet repeats the previous one, so single lost packets are recovered. A weak link switches the call to push-to-talk clips that are re-sent until acknowledged. SOS is re-sent before voice. | **Update every phone.** Call, then walk apart until it switches; record clips both ways; check each plays once by itself. |
+| `0.10-opus` | Live calls use Opus 12 kbit/s wideband and voice messages Ogg Opus 12 kbit/s; phones below Android 10 still send AMR, and every phone plays both. | **Update every phone.** Call both ways and check sound and pitch; record a full 10 s message, note its size and delivery time; play an old history card. |
+
+**0.9 (unit-tested only):**
+- The switch happens after two 5 s windows in a row with more than 10 % of the audio unheard, or 8 s of silence. It does not switch back: end the call and ring again.
+- In 0.9 the codec was still AMR-NB, at 7.95 kbit/s and sent twice. From 0.10 it is Opus at 12 kbit/s, still sent twice (measured with libopus, that beats Opus's built-in loss recovery at the same airtime), with AMR-NB as the fallback where there is no Opus encoder (below Android 10).
+- 0.9.1 fixes 0.9: clips could be deleted before they were heard, recording went on after logout or hang-up, an auto-played clip cleared the SOS alarm, and an SOS during push-to-talk made no sound. 0.9 and 0.9.1 can talk to each other.
+- A push-to-talk call ends after 2 minutes without a message, so an admin does not stay "busy".
 
 **0.8 (unit-tested only):**
 - Range and delay per hop are **unverified**. Test one relay, then two, and note the distances.

@@ -1,0 +1,34 @@
+{
+ "poles": [],
+ "coverage": [
+  {
+   "spacing": 250,
+   "relay_m": 0,
+   "covered": 0.365,
+   "ok": false
+  },
+  {
+   "spacing": 250,
+   "relay_m": 10,
+   "covered": 0.444,
+   "ok": false
+  },
+  {
+   "spacing": 250,
+   "relay_m": 20,
+   "covered": 0.531,
+   "ok": false
+  },
+  {
+   "spacing": 250,
+   "relay_m": 30,
+   "covered": 0.604,
+   "ok": false
+  }
+ ],
+ "drone": [],
+ "drone_phone": [],
+ "map": {
+  "buildings": 2264
+ }
+}

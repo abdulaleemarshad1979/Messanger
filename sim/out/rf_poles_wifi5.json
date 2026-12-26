@@ -1,0 +1,114 @@
+{
+ "poles": [
+  {
+   "band": "wifi5",
+   "spacing": 500,
+   "skip": 1,
+   "ok": false,
+   "why": "no line of sight along the bank"
+  },
+  {
+   "band": "wifi5",
+   "spacing": 300,
+   "skip": 1,
+   "ok": false,
+   "why": "no line of sight along the bank"
+  },
+  {
+   "band": "wifi5",
+   "spacing": 250,
+   "skip": 1,
+   "nodes": 18,
+   "worst_rssi": -57.7,
+   "mbps": 39,
+   "mcs": "4",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "spacing": 250,
+   "skip": 2,
+   "nodes": 18,
+   "worst_rssi": -201.0,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "spacing": 250,
+   "skip": 3,
+   "nodes": 18,
+   "worst_rssi": -201.0,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "spacing": 150,
+   "skip": 1,
+   "nodes": 30,
+   "worst_rssi": -58.0,
+   "mbps": 39,
+   "mcs": "4",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "spacing": 150,
+   "skip": 2,
+   "nodes": 30,
+   "worst_rssi": -201.0,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "spacing": 150,
+   "skip": 3,
+   "nodes": 30,
+   "worst_rssi": -201.0,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "spacing": 100,
+   "skip": 1,
+   "nodes": 44,
+   "worst_rssi": -53.5,
+   "mbps": 65,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "spacing": 100,
+   "skip": 2,
+   "nodes": 44,
+   "worst_rssi": -201.0,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "spacing": 100,
+   "skip": 3,
+   "nodes": 44,
+   "worst_rssi": -201.0,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  }
+ ],
+ "coverage": [],
+ "drone": [],
+ "drone_phone": [],
+ "map": {
+  "buildings": 2264
+ }
+}

@@ -6,8 +6,11 @@ import java.util.Locale
 data class Loc(val lat: Double, val lon: Double, val accuracy: Int, val time: Long) {
     fun encode(): String = String.format(Locale.US, "%.6f,%.6f,%d,%d", lat, lon, accuracy, time)
 
-    fun describe(now: Long) =
-        String.format(Locale.US, "%.6f, %.6f (±%d m, fix %d s old)", lat, lon, accuracy, ((now - time) / 1000).coerceAtLeast(0))
+    // accuracy 0: not known (an SOS from an IoT relay carries none)
+    fun describe(now: Long) = String.format(
+        Locale.US, "%.6f, %.6f (%sfix %d s old)", lat, lon, if (accuracy > 0) "±$accuracy m, " else "",
+        ((now - time) / 1000).coerceAtLeast(0),
+    )
 
     companion object {
         /** Comes off the radio: anything malformed or out of range is null. */

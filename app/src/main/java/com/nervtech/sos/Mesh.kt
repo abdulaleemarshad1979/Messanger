@@ -23,13 +23,18 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.nervtech.sos.core.Crypto
 import com.nervtech.sos.core.Loc
 import com.nervtech.sos.core.Packet
+import com.nervtech.sos.core.RelayWire
 import com.nervtech.sos.core.Router
+import com.nervtech.sos.core.SosAdvert
 import com.nervtech.sos.core.Voice
+import com.nervtech.sos.voice.VoicePacket
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
+import java.security.KeyPair
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -43,6 +48,11 @@ object Mesh {
         val id: String, val sender: String, val msg: String, val receivedAt: Long,
         val createdAt: Long, val appHops: Int, val path: String, val via: String, val loc: String = "",
     )
+
+    enum class Delivery(val label: String) { SENDING("Sending"), RELAY("Relay has it"), DELIVERED("Delivered"), FAILED("Not delivered") }
+
+    /** A short text, sent ([delivery] set) or received. [id] is the same over both routes. */
+    data class Message(val id: String, val peer: String, val text: String, val at: Long, val delivery: Delivery? = null)
 
     // shortcut: predefined local credentials (spec §11); replace with verified officer accounts (spec §23)
     val ACCOUNTS = mapOf("user" to ("user123" to Role.USER), "admin" to ("admin123" to Role.ADMIN))
@@ -60,6 +70,9 @@ object Mesh {
     val duplicates = mutableIntStateOf(0)
     val log = mutableStateListOf<String>()
     val received = mutableStateListOf<Received>()
+    private val cleared = ArrayList<Received>() // a late copy of a cleared SOS must not alarm again
+    /** Newest first, in memory only. */
+    val messages = mutableStateListOf<Message>()
 
     var deviceId = ""; private set
     var user = ""; private set
@@ -79,10 +92,20 @@ object Mesh {
     private var ringtone: Ringtone? = null
     private var mySos: Packet? = null
     private var mySosAcked = false
+    private var ble: BleSos? = null
+    private var bleTime = 0L // time field of the advert, in seconds
     private var awaitingFix: Packet? = null // SOS sent without a recent position
-    private var myVoice: Pair<String, Long>? = null // voiceId to createdAt, until acknowledged
+    private val myVoices = LinkedHashMap<String, Long>() // voiceId -> createdAt, until acknowledged or expired
+    private var lostVoices = 0 // stays on the status line, so a later delivery cannot hide a lost clip
     private var player: MediaPlayer? = null
-    private val myReplies = HashMap<String, Pair<Packet, String>>() // replyId -> reply, user; until acknowledged
+    private val clips = ArrayDeque<String>() // push-to-talk clips waiting to be played
+    private var playing: String? = null
+    private val unplayed = HashSet<String>() // clips not yet heard to the end
+    /** Id of the last clip received by a user, for replay; admins have a card for each. */
+    val lastClip = mutableStateOf<String?>(null)
+    private val myTexts = HashMap<String, Packet>() // text id -> mesh packet, until acknowledged or expired
+    private val mySosRelayIds = HashSet<String>() // ids of my SOS adverts, as the admin's ACK over a relay names them
+    // Holds Ogg Opus or AMR: the player goes by content, and the old name keeps old history cards playing.
     fun voiceFile(id: String) = File(app.filesDir, "voice/$id.amr")
 
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -119,23 +142,34 @@ object Mesh {
 
     /** Logging out does not stop the relay: the phone goes back to relay-only. */
     fun logout() {
+        clips.clear() // first, so that ending the call does not start the next one
         Call.end("Logged out")
         loggedIn.value = false
         user = ""; role = Role.USER; blocked = emptySet()
         prefs.edit().remove("user").remove("blocked").apply()
         silence()
         stopPlayback()
+        unplayed.clear(); lastClip.value = null
+        Recorder.cancel()
         received.clear()
+        // The new router forgets the hang-up just sent; repeat it so one lost copy does not leave the other end in the call.
+        val bye = router?.hangUps().orEmpty()
         if (router != null) newSession()
+        for (at in BYE_REPEAT_MS) main.postDelayed({ bye.forEach { send(it) } }, at)
     }
 
     private val modeName get() = if (loggedIn.value) "${role.name} '$user'" else "relay-only (not logged in)"
 
     // Radio links stay connected; only the routing role changes.
     private fun newSession() {
-        router = Router(deviceId, loggedIn.value && role == Role.ADMIN, Router.SHARED_KEY)
-        mySos = null; mySosAcked = false; awaitingFix = null; myVoice = null; duplicates.intValue = 0
-        myReplies.clear()
+        val admin = loggedIn.value && role == Role.ADMIN
+        val known = prefs.getString("adminKeys", "").orEmpty().split(';').filter { '=' in it }
+            .associateTo(LinkedHashMap()) { it.substringBefore('=') to it.substringAfter('=') }
+        router = Router(deviceId, admin, Router.SHARED_KEY, if (admin) Crypto.encode(voiceKeys.public) else "", known)
+        heldVoices.clear()
+        mySos = null; mySosAcked = false; awaitingFix = null; myVoices.clear(); lostVoices = 0; duplicates.intValue = 0
+        myTexts.clear(); mySosRelayIds.clear(); messages.clear()
+        ble?.identity(if (loggedIn.value) SosAdvert.phoneId(deviceId) else null, role == Role.ADMIN)
         status.value = "Ready"
         if (loggedIn.value && role == Role.ADMIN) loadHistory()
         log("Mode: $modeName on device $deviceId" + if (blocked.isEmpty()) "" else ", test-aid block list $blocked")
@@ -145,6 +179,10 @@ object Mesh {
     fun start() {
         if (router != null) return
         prefs.edit().putBoolean("relay", true).apply()
+        ble = BleSos(app, Router.SHARED_KEY, ::log).also {
+            it.onFrame = ::onRelayFrame
+            it.onTaken = { id -> deliveryState(id, Delivery.RELAY) }
+        }
         newSession()
         // A new link gets the active packets at once instead of waiting for their next re-send.
         nearby = NearbyLink(app, deviceId, { blocked }, ::onBytes, ::log, { count, link ->
@@ -161,11 +199,14 @@ object Mesh {
     }
 
     fun stop() {
+        clips.clear()
         Call.end("Relay stopped")
+        Recorder.cancel()
         main.removeCallbacks(tick)
         main.removeCallbacks(beacon)
         main.removeCallbacks(resend)
         nearby?.stop(); lan?.stop()
+        ble?.close(); ble = null
         nearby = null; lan = null; router = null; awaitingFix = null
         peers.intValue = 0; lanUp.value = false; links.value = ""
         silence()
@@ -177,38 +218,75 @@ object Mesh {
         mySos?.let { s ->
             // One SOS at a time: repeated presses re-send the active one instead of flooding new ids.
             if (!mySosAcked && r.isPending(s.id) && now() < s.expiresAt) {
+                ble?.poll()
                 broadcast(s); log("SOS ${s.id.take(8)} re-sent (already active)"); return
             }
         }
         val fix = Gps.current()
         val p = r.newSos("$user@$deviceId", msg.ifBlank { "Emergency - need help" }, now(), loc = fix?.encode() ?: "")
         mySos = p; mySosAcked = false
+        mySosRelayIds.clear()
         // Never hold an SOS back for GPS: send now, follow up when a recent fix arrives.
         awaitingFix = p.takeIf { fix == null || now() - fix.time > STALE_FIX_MS }
         log("SOS generated ${p.id.take(8)} for ${p.to}, location ${fix?.describe(now()) ?: "not available yet"}")
         originate(p)
+        bleTime = 0
+        relayBroadcast(p, fix, p.expiresAt) // relays refuse an SOS older than this
+        // The 20-byte advert has no room for a typed message: it follows as a text once a relay has the SOS.
+        if (msg.isNotBlank()) relayText(RelayWire.textId(UUID.randomUUID().toString()), RelayWire.ADMIN, msg.trim(), p.createdAt)
         val n = nearby?.peers() ?: 0
         status.value = if (n == 0 && !lanUp.value)
             "SOS generated - no nearby devices yet; retrying until acknowledged or expired"
         else "Transmission attempted ($n Nearby peer(s), LAN ${if (lanUp.value) "on" else "off"}) - awaiting acknowledgment"
     }
 
-    fun sendVoice(audio: ByteArray) {
+    /**
+     * Admins decrypt voice messages with this; its public half goes out in their beacons.
+     * shortcut: trusted on first hearing, so anyone holding the APK can pose as an admin; pairing fixes that.
+     */
+    private val voiceKeys: KeyPair by lazy {
+        val f = File(app.noBackupFilesDir, "voice.key")
+        runCatching { f.readLines().let { KeyPair(Crypto.publicKey(it[1]), Crypto.privateKey(it[0])) } }
+            .getOrElse { Crypto.newKeyPair().also { k -> f.writeText("${Crypto.encode(k.private)}\n${Crypto.encode(k.public)}") } }
+    }
+
+    // shortcut: recordings waiting for an admin's key live in memory and are lost if the app is closed
+    private val heldVoices = ArrayList<ByteArray>()
+
+    /** To the nearest admin, or to the other end of a push-to-talk call. */
+    fun sendVoice(audio: ByteArray, to: Call.Peer? = null) {
         val r = router ?: return
-        if (audio.size > Voice.CHUNK_BYTES * Voice.MAX_CHUNKS) return log("Voice clip too big (${audio.size} bytes), not sent")
+        val admin = if (to == null) r.voiceAdmin() else null
+        if (to == null && admin == null) {
+            if (heldVoices.size < MAX_HELD) heldVoices += audio
+            status.value = "Voice message waiting: no admin heard yet to encrypt it for. It is sent when one is."
+            return log("Voice message held, no admin key yet (${heldVoices.size} waiting)")
+        }
         val fix = Gps.current()
         val voiceId = UUID.randomUUID().toString()
-        val chunks = r.newVoice("$user@$deviceId", audio, now(), voiceId, fix?.encode() ?: "")
-        myVoice = voiceId to chunks[0].createdAt
-        awaitingFix = chunks[0].copy(msg = "voice message").takeIf { fix == null || now() - fix.time > STALE_FIX_MS }
+        val sealed = if (to != null) Crypto.lock(audio, to.key, "voice:$voiceId")
+        else Crypto.lockFor(audio, admin!!.second, "voice:$voiceId") ?: return log("Bad admin key, voice message not sent")
+        if (sealed.size > Voice.CHUNK_BYTES * Voice.MAX_CHUNKS) return log("Voice clip too big (${audio.size} bytes), not sent")
+        val chunks = r.newVoice(
+            "$user@$deviceId", sealed, now(), voiceId, fix?.encode() ?: "", to?.device ?: admin!!.first, to?.callId ?: "",
+        )
+        myVoices[voiceId] = chunks[0].createdAt
+        if (to != null) Call.onClip(to.callId, to.device)
+        else awaitingFix = chunks[0].copy(msg = "voice message").takeIf { fix == null || now() - fix.time > STALE_FIX_MS }
         log("Voice ${voiceId.take(8)} generated: ${audio.size} bytes in ${chunks.size} packets")
         chunks.forEach(::originate)
         status.value = "Voice message sending - awaiting acknowledgment"
     }
 
+    /** A tap on a Play button. Only this silences the siren: automatic playback must not clear an alarm. */
     fun playVoice(id: String) {
         silence()
-        stopPlayback()
+        play(id)
+    }
+
+    private fun play(id: String) {
+        pausePlayback()
+        clips.remove(id)
         val f = voiceFile(id)
         val p = MediaPlayer()
         runCatching {
@@ -218,44 +296,176 @@ object Mesh {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
             )
             p.setDataSource(f.absolutePath)
-            p.setOnCompletionListener { stopPlayback() }
-            p.setOnErrorListener { _, what, extra -> log("Voice playback error $what/$extra"); stopPlayback(); true }
+            p.setOnCompletionListener { stopPlayback(); unplayed -= id; dropClip(id); playNext() }
+            p.setOnErrorListener { _, what, extra -> log("Voice playback error $what/$extra"); stopPlayback(); playNext(); true }
             p.prepare()
             p.start()
         }.onSuccess {
             player = p
+            playing = id
             log("Playing voice message (${f.length()} bytes, ${p.duration} ms)")
         }.onFailure {
             p.release()
             log("Cannot play voice message: ${it.message}")
+            playNext()
         }
     }
 
-    private fun stopPlayback() { player?.release(); player = null }
-
-    fun sendSignal(action: String, target: String, callId: String, chosen: String = "") {
-        val r = router ?: return
-        originate(r.newSignal(myName, action, target, callId, now(), chosen))
+    /** Next waiting clip, unless one is playing or the microphone is on. */
+    fun playNext() {
+        if (player == null && !Recorder.recording.value) clips.removeFirstOrNull()?.let(::play)
     }
 
-    fun sendAudio(target: String, callId: String, seq: Int, data: ByteArray) {
+    /** Stops playback; a clip not heard to the end goes back to the head of the queue. */
+    fun pausePlayback() {
+        val id = playing ?: return
+        if (id in unplayed) clips.addFirst(id)
+        stopPlayback()
+        dropClip(id) // a replay of a clip that a newer one has replaced
+    }
+
+    private fun stopPlayback() { player?.release(); player = null; playing = null }
+
+    /** A user keeps only the last clip, for replay (admins have a card for each); never one still to be heard. */
+    private fun dropClip(id: String) {
+        if (role != Role.ADMIN && id != lastClip.value && id != playing && id !in unplayed) voiceFile(id).delete()
+    }
+
+    fun sendSignal(action: String, target: String, callId: String, chosen: String = "", publicKey: String = "", voice: Int = 0) {
         val r = router ?: return
-        val p = r.newAudio(myName, target, callId, seq, data, now())
+        originate(r.newSignal(myName, action, target, callId, now(), chosen, publicKey, voice))
+    }
+
+    /** True if [device] is a direct Nearby neighbour: live push-to-talk packets go no further. */
+    fun isDirect(device: String) = nearby?.isDirect(device) == true
+
+    fun sendVoicePacket(device: String, packet: ByteArray, failed: (String) -> Unit) {
+        nearby?.sendTo(device, packet, failed) ?: failed("relay stopped")
+    }
+
+    fun sendAudio(target: String, callId: String, seq: Int, data: ByteArray, prev: ByteArray) {
+        val r = router ?: return
+        val p = r.newAudio(myName, target, callId, seq, data, now(), prev)
         send(p, r.route(p.to))
     }
 
     /** Nothing heard from a call partner: stop trusting the route, so audio floods. */
     fun dropRoute(device: String) { router?.dropRoute(device) }
 
+    /** Bytes of UTF-8 a message of mine may have. */
+    fun maxText() = RelayWire.maxText(user)
+
     /** Admin's text answer to the sender of an SOS or voice message. */
-    fun sendReply(sender: String, text: String) {
+    fun sendReply(sender: String, text: String) = sendText(sender.substringAfterLast('@'), text, sender)
+
+    /** A short text to [to] (a device id or Router.ANY_ADMIN), through nearby phones and through IoT relays. */
+    fun sendText(to: String, text: String, peer: String = if (to == Router.ANY_ADMIN) "Admin" else to) {
         val r = router ?: return
-        if (text.isBlank()) return
-        val p = r.newReply(myName, sender.substringAfterLast('@'), text.trim().take(MAX_REPLY), now())
-        myReplies[p.id] = p to sender
-        status.value = "Reply to $sender sent - awaiting acknowledgment"
-        log("Reply ${p.id.take(8)} to $sender")
+        val body = RelayWire.fit(text.trim(), maxText())
+        if (body.isEmpty()) return
+        val rcv = runCatching { RelayWire.phone(to) }.getOrNull() ?: return log("Bad device id $to, message not sent")
+        val p = r.newReply(myName, to, body, now())
+        val id = RelayWire.textId(p.id)
+        myTexts[id] = p
+        messages.add(0, Message(id, peer, body, now(), Delivery.SENDING))
+        if (messages.size > KEPT_MESSAGES) messages.removeAt(messages.lastIndex)
+        status.value = "Message to $peer sent - awaiting acknowledgment"
+        log("Text ${p.id.take(8)} to $peer")
         originate(p)
+        relayText(id, rcv, body, p.createdAt)
+    }
+
+    private fun relayText(id: String, to: Long, text: String, createdAt: Long) {
+        val link = ble?.link ?: return
+        val time = createdAt / 1000
+        val payload = RelayWire.textPayload(user, text)
+        val from = SosAdvert.phoneId(deviceId)
+        link.sendText(id, (time + RelayWire.TTL_S) * 1000) { attempt ->
+            checkNotNull(RelayWire.encode(RelayWire.Frame(RelayWire.TEXT, attempt, id, from, to, time, payload), Router.SHARED_KEY))
+        }
+        ble?.poll()
+    }
+
+    /** End-to-end ACK over relays of the text or SOS [ackedId] from the phone [to]. */
+    private fun relayAck(ackedId: String, to: Long) {
+        val link = ble?.link ?: return
+        if (ackedId.length != 16 || !ackedId.all { it in "0123456789abcdef" }) return // from a mesh packet id off the radio
+        val time = now() / 1000
+        val frameId = RelayWire.textId(UUID.randomUUID().toString())
+        val from = SosAdvert.phoneId(deviceId)
+        link.sendAck(ackedId, frameId, (time + RelayWire.TTL_S) * 1000) { attempt ->
+            val f = RelayWire.Frame(RelayWire.ACK, attempt, frameId, from, to, time, RelayWire.unhex(ackedId))
+            checkNotNull(RelayWire.encode(f, Router.SHARED_KEY))
+        }
+        ble?.poll()
+    }
+
+    private fun deliveryState(id: String, to: Delivery) {
+        val i = messages.indexOfFirst { it.id == id && it.delivery != null }
+        if (i < 0 || messages[i].delivery == Delivery.DELIVERED) return
+        messages[i] = messages[i].copy(delivery = to)
+    }
+
+    /** An ACK of the text [id] by either route settles both. */
+    private fun textDelivered(id: String, by: String) {
+        val p = myTexts.remove(id) ?: return
+        router?.settle(p.id)
+        ble?.link?.acked(id)
+        deliveryState(id, Delivery.DELIVERED)
+        status.value = "Message delivered to $by at ${fmt(now())}"
+        log("Text ${p.id.take(8)} delivered to $by")
+    }
+
+    private fun showText(id: String, sender: String, text: String, via: String) {
+        messages.add(0, Message(id, sender, text, now()))
+        if (messages.size > KEPT_MESSAGES) messages.removeAt(messages.lastIndex)
+        status.value = "Message from $sender: $text"
+        log("Text from $sender via $via: $text")
+        notify(id.hashCode(), "Message from $sender", text)
+    }
+
+    private fun onRelayFrame(f: RelayWire.Frame) {
+        if (!loggedIn.value) return
+        val from = RelayWire.device(f.snd)
+        when (f.type) {
+            RelayWire.TEXT -> {
+                val (name, text) = RelayWire.parseText(f.payload) ?: return
+                if (ble?.link?.firstSight(f.id) == true) showText(f.id, "$name@$from", text, "IoT relay")
+                relayAck(f.id, f.snd) // a repeat is acknowledged again but shown once
+            }
+            RelayWire.ACK -> {
+                if (f.payload.size != 8) return
+                val id = RelayWire.hex(f.payload)
+                textDelivered(id, from)
+                ble?.link?.acked(id) // also the SOS message, which is not in the list
+                if (id in mySosRelayIds && !mySosAcked) {
+                    mySosAcked = true
+                    status.value = "SOS acknowledged by admin $from at ${fmt(now())} (via IoT relay)"
+                    log("SOS acknowledged by $from via IoT relay")
+                }
+            }
+            RelayWire.SOS -> if (role == Role.ADMIN) onRelaySos(f, from)
+        }
+    }
+
+    private fun onRelaySos(f: RelayWire.Frame, from: String) {
+        relayAck(f.id, f.snd)
+        val id = "relay-${f.id}"
+        val hasFix = f.payload.isNotEmpty() && f.payload[0].toInt() and SosAdvert.FLAG_POSITION != 0
+        val lat = f.latE6
+        val lon = f.lonE6
+        val loc = if (hasFix && lat != null && lon != null) Loc(lat / 1e6, lon / 1e6, 0, f.time * 1000).encode() else ""
+        // Shown already: this frame again, or the mesh copy (unless only this one knows where the sender is).
+        if ((received + cleared).any {
+                it.id == id || (!it.id.startsWith("relay-") && it.msg != VOICE_MSG && (it.loc.isNotEmpty() || loc.isEmpty()) &&
+                    RelayWire.sameSos(it.sender, it.createdAt, from, f.time))
+            }
+        ) return
+        val rec = Received(id, "relay@$from", "Emergency - SOS via IoT relay", now(), f.time * 1000, 0, from, "IoT relay", loc)
+        received.add(0, rec)
+        saveHistory(rec)
+        log("SOS from $from via IoT relay; ACK sent")
+        alert(rec)
     }
 
     fun notifyCall(title: String) = notify(CALL_NOTIFICATION, title, "Open Nerv SOS to answer")
@@ -287,10 +497,26 @@ object Mesh {
         val p = r.newSos(s.sender, "Location for SOS sent ${fmt(s.createdAt)}: ${s.msg}", now(), loc = fix.encode())
         log("Location follow-up ${p.id.take(8)} for SOS ${s.id.take(8)}")
         originate(p)
+        if (s.type == Packet.SOS) relayBroadcast(p, fix, s.expiresAt) // same deadline; voice follow-ups have no advert
+    }
+
+    /** The same SOS as a BLE advert for IoT relays. A newer one must differ in time, or an old confirm would stop it. */
+    private fun relayBroadcast(p: Packet, fix: Loc?, deadline: Long) {
+        runCatching { // never breaks the SOS itself
+            bleTime = maxOf(p.createdAt / 1000, bleTime + 1)
+            val advert = SosAdvert.encode(SosAdvert.phoneId(deviceId), bleTime, fix, Router.SHARED_KEY)
+            mySosRelayIds += RelayWire.sosId(advert, Router.SHARED_KEY)
+            ble?.start(advert, deadline)
+        }.onFailure { log("Relay broadcast not started: ${it.message}") }
     }
 
     private fun onBytes(bytes: ByteArray, via: String, link: String) {
         val r = router ?: return
+        // A live voice packet is binary and starts with a byte JSON never does. Taken from a direct neighbour only.
+        if (bytes.firstOrNull() == VoicePacket.MAGIC) {
+            nearby?.device(link)?.let { Call.onVoice(bytes, it) }
+            return
+        }
         val p = Packet.fromJson(String(bytes)) ?: return log("$via: malformed packet dropped")
         val prevHop = p.path.lastOrNull()
         if (prevHop in blocked) return // test aid: pretend this device is out of range
@@ -303,8 +529,18 @@ object Mesh {
             is Router.Event.SosForAdmin -> {
                 val s = e.sos
                 // Router memory resets on re-login but history persists: re-ACK without a second alarm/entry.
-                if (received.any { it.id == s.id }) { answer(e.ack, e.link); return log("SOS ${s.id.take(8)} already in history; ACK re-sent") }
+                if ((received + cleared).any { it.id == s.id }) { answer(e.ack, e.link); return log("SOS ${s.id.take(8)} already in history; ACK re-sent") }
                 val rec = Received(s.id, s.sender, s.msg, now(), s.createdAt, s.path.size - 1, s.path.joinToString(" > "), via, s.loc)
+                val device = s.sender.substringAfterLast('@')
+                val relayCopy = { it: Received -> it.id.startsWith("relay-") && RelayWire.sameSos(it.sender, it.createdAt, device, s.createdAt / 1000) }
+                if (cleared.any(relayCopy)) { answer(e.ack, e.link); return log("SOS ${s.id.take(8)} already cleared; ACK sent") }
+                val relayed = received.indexOfFirst(relayCopy)
+                if (relayed >= 0) { // already shown and alarmed from the relay copy: keep one entry, with name and message
+                    received[relayed] = rec.copy(loc = rec.loc.ifEmpty { received[relayed].loc })
+                    rewriteHistory()
+                    answer(e.ack, e.link)
+                    return log("SOS ${s.id.take(8)} also arrived via $via; ACK sent")
+                }
                 received.add(0, rec)
                 saveHistory(rec)
                 log("SOS ${s.id.take(8)} from ${s.sender} via $via, app-relay hops ${rec.appHops}, path ${rec.path}; ACK sent")
@@ -318,37 +554,59 @@ object Mesh {
             }
             is Router.Event.ReplyForMe -> {
                 val m = e.reply
+                val id = RelayWire.textId(m.id)
                 answer(e.ack, e.link)
-                status.value = "Reply from ${m.sender}: ${m.msg}"
-                log("Reply ${m.id.take(8)} from ${m.sender} via $via: ${m.msg}")
-                notify(m.id.hashCode(), "Reply from ${m.sender}", m.msg)
+                if (loggedIn.value) { // over the relay too, so that relays still holding a copy let go of it
+                    runCatching { SosAdvert.phoneId(m.path.first()) }.onSuccess { relayAck(id, it) }
+                }
+                if (ble?.link?.firstSight(id) != false) showText(id, m.sender, m.msg, via)
             }
             is Router.Event.CallAudio -> Call.onAudio(e)
             is Router.Event.Partial -> Unit
-            is Router.Event.VoiceForAdmin -> {
+            is Router.Event.VoiceForMe -> {
                 val s = e.first
                 val id = e.ack.ackFor!!
-                if (received.any { it.id == id }) { answer(e.ack, e.link); return log("Voice ${id.take(8)} already in history; ACK re-sent") }
+                // Nobody to play it to: keep nothing and let the sender go on retrying.
+                if (!loggedIn.value) { r.discardAck(id); return log("Voice ${id.take(8)} not kept: not logged in") }
+                if ((received + cleared).any { it.id == id }) { answer(e.ack, e.link); return log("Voice ${id.take(8)} already in history; ACK re-sent") }
+                val audio = if (e.callId.isEmpty()) Crypto.unlockMine(e.audio, voiceKeys.private, "voice:$id")
+                else Crypto.unlock(e.audio, Call.clipKey(e.callId), "voice:$id")
+                if (audio == null) { // no ACK: the sender must not think it was heard
+                    r.discardAck(id)
+                    status.value = "A voice message from ${s.sender} was refused: not encrypted for this phone"
+                    return log("Voice ${id.take(8)} from ${s.sender} refused: not encrypted for this phone (old app version?)")
+                }
                 // Save before acknowledging: no ACK for a clip that could not be stored.
-                val saved = runCatching { voiceFile(id).apply { parentFile?.mkdirs(); writeBytes(e.audio) } }
+                val saved = runCatching { voiceFile(id).apply { parentFile?.mkdirs(); writeBytes(audio) } }
                 if (saved.isFailure) {
                     r.discardAck(id)
                     return log("Voice ${id.take(8)} could not be saved: ${saved.exceptionOrNull()?.message}")
                 }
-                val rec = Received(id, s.sender, "Voice message", now(), s.createdAt, s.path.size - 1, s.path.joinToString(" > "), via, s.loc)
-                received.add(0, rec)
-                saveHistory(rec)
-                log("Voice ${id.take(8)} from ${s.sender} via $via (${e.audio.size} bytes), path ${rec.path}; ACK sent")
+                val rec = Received(id, s.sender, VOICE_MSG, now(), s.createdAt, s.path.size - 1, s.path.joinToString(" > "), via, s.loc)
+                log("Voice ${id.take(8)} from ${s.sender} via $via (${audio.size} bytes), path ${rec.path}; ACK sent")
                 answer(e.ack, e.link)
-                alert(rec)
+                val inCall = Call.onClip(e.callId, s.path.first())
+                if (inCall || role != Role.ADMIN) unplayed += id
+                if (role == Role.ADMIN) {
+                    received.add(0, rec)
+                    saveHistory(rec)
+                    if (!inCall) alert(rec)
+                } else {
+                    val old = lastClip.value
+                    lastClip.value = id
+                    old?.let(::dropClip)
+                    if (!inCall) notify(id.hashCode(), "Voice message from ${s.sender}", "Open Nerv SOS to play it")
+                }
+                if (inCall) { clips.addLast(id); playNext() }
             }
             is Router.Event.AckForMe -> {
                 val a = e.ack
-                myReplies.remove(a.ackFor)?.let { (_, to) -> status.value = "Reply delivered to $to at ${fmt(now())}" }
-                myVoice?.takeIf { it.first == a.ackFor }?.let { (_, sentAt) ->
-                    myVoice = null
+                a.ackFor?.let { textDelivered(RelayWire.textId(it), a.sender) }
+                myVoices.remove(a.ackFor)?.let { sentAt ->
                     val secs = "%.1f".format(Locale.US, (now() - sentAt) / 1000.0)
-                    status.value = "Voice message delivered to ${a.sender} after ${secs}s"
+                    val waiting = if (myVoices.isEmpty()) "" else "; ${myVoices.size} other(s) still unacknowledged"
+                    status.value = "Voice message sent ${fmt(sentAt)} delivered to ${a.sender} after ${secs}s$waiting${lostNote()}"
+                    log("Voice ${a.ackFor?.take(8)} delivered after ${secs}s")
                 }
                 log("ACK for ${a.ackFor?.take(8)} from ${a.sender} via $via, path ${a.path.joinToString(" > ")}")
                 if (a.ackFor == mySos?.id) {
@@ -428,10 +686,22 @@ object Mesh {
             val r = router ?: return
             val now = now()
             r.prune(now)
+            val known = r.adminKeys.entries.joinToString(";") { "${it.key}=${it.value}" }
+            if (known != prefs.getString("adminKeys", "")) prefs.edit().putString("adminKeys", known).apply()
+            if (heldVoices.isNotEmpty() && r.voiceAdmin() != null) {
+                heldVoices.toList().also { heldVoices.clear() }.forEach { sendVoice(it) }
+            }
             resend.run()
+            ble?.poll()
             showLinks()
-            myReplies.values.removeAll { (reply, to) ->
-                (now > reply.expiresAt).also { if (it) status.value = "Reply to $to failed - expired without acknowledgment" }
+            ble?.link?.expire()
+            myTexts.entries.removeAll { (id, p) ->
+                (now > p.expiresAt).also {
+                    if (it) {
+                        deliveryState(id, Delivery.FAILED)
+                        status.value = "Message failed - expired without acknowledgment"
+                    }
+                }
             }
             mySos?.let { s ->
                 if (!mySosAcked && r.isPending(s.id)) {
@@ -440,9 +710,17 @@ object Mesh {
                         status.value = "Delivery unconfirmed - no acknowledgment yet; still retrying (${nearby?.peers() ?: 0} Nearby peer(s), LAN ${if (lanUp.value) "on" else "off"})"
                 }
             }
-            myVoice?.let { (_, sentAt) ->
-                if (now - sentAt > Router.TTL_MS) { status.value = "Voice message failed - expired without acknowledgment"; myVoice = null }
-                else if (now - sentAt > UNCONFIRMED_AFTER_MS) status.value = "Voice message unconfirmed - still retrying"
+            myVoices.entries.removeAll { (id, sentAt) ->
+                (now - sentAt > Router.TTL_MS).also {
+                    if (it) {
+                        lostVoices++
+                        log("Voice ${id.take(8)} expired without acknowledgment")
+                        status.value = "Voice message sent ${fmt(sentAt)} failed - expired without acknowledgment"
+                    }
+                }
+            }
+            myVoices.values.firstOrNull { now - it > UNCONFIRMED_AFTER_MS }?.let {
+                status.value = "Voice message sent ${fmt(it)} unconfirmed - still retrying${lostNote()}"
             }
             radios.value = radioState()
             locationOn.value = LocationManagerCompat.isLocationEnabled(app.getSystemService(LocationManager::class.java))
@@ -461,6 +739,8 @@ object Mesh {
         }
     }
 
+    private fun lostNote() = if (lostVoices == 0) "" else "; $lostVoices voice message(s) NOT delivered (expired)"
+
     private fun radioState(): String {
         val bt = runCatching { app.getSystemService(BluetoothManager::class.java).adapter?.isEnabled == true }.getOrDefault(false)
         val wifi = app.getSystemService(WifiManager::class.java).isWifiEnabled
@@ -469,8 +749,13 @@ object Mesh {
 
     private fun alert(rec: Received) {
         alarming.value = true
-        // No siren over a voice message or a live call; the card and notification still appear.
-        if (player == null && Call.state.value == Call.State.IDLE && ringtone?.isPlaying != true) {
+        // No siren over a live call or, outside push-to-talk, a voice message; the card and notification still appear.
+        val free = when (Call.state.value) {
+            Call.State.PTT -> true // clips play by themselves here, so they must not mute the siren
+            Call.State.IDLE -> player == null
+            else -> false
+        }
+        if (free && ringtone?.isPlaying != true) {
             ringtone = (RingtoneManager.getRingtone(app, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
                 ?: RingtoneManager.getRingtone(app, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)))
                 ?.apply {
@@ -500,12 +785,29 @@ object Mesh {
         }
     }
 
-    private fun saveHistory(r: Received) = runCatching {
-        historyFile.appendText(
+    /** Admin: takes these off the list and out of the saved history, on this phone only. */
+    fun clear(gone: List<Received>) {
+        val ids = gone.map { it.id }.toSet()
+        cleared.removeAll { now() - it.receivedAt > CLEARED_MS }
+        cleared += gone
+        received.removeAll { it.id in ids }
+        rewriteHistory()
+        if (playing in ids) stopPlayback()
+        clips.removeAll(ids)
+        unplayed.removeAll(ids)
+        ids.forEach { voiceFile(it).delete(); NotificationManagerCompat.from(app).cancel(it.hashCode()) }
+        if (received.isEmpty()) silence() // with others left, the alarm may be for one of them
+        log("Cleared ${ids.size} received SOS")
+    }
+
+    private fun json(r: Received) =
             JSONObject().put("id", r.id).put("sender", r.sender).put("msg", r.msg).put("receivedAt", r.receivedAt)
                 .put("createdAt", r.createdAt).put("appHops", r.appHops).put("path", r.path).put("via", r.via).put("loc", r.loc).toString() + "\n"
-        )
-    }
+
+    private fun saveHistory(r: Received) = runCatching { historyFile.appendText(json(r)) }
+
+    private fun rewriteHistory() = runCatching { historyFile.writeText(received.asReversed().joinToString("", transform = ::json)) }
+        .onFailure { log("SOS history not saved: ${it.message}") }
 
     private fun loadHistory() {
         received.clear()
@@ -524,9 +826,13 @@ object Mesh {
     const val CH_SOS = "sos"
     private const val CALL_NOTIFICATION = 2
     private const val TICK_MS = 3_000L
+    private const val MAX_HELD = 5
+    private const val CLEARED_MS = 3_600_000L // longer than any SOS or clip is re-sent
     private const val LAN_REPEAT_MS = 300L
+    private val BYE_REPEAT_MS = longArrayOf(1_500, 3_000, 4_500, 6_000)
     private const val LAN = "lan"
-    private const val MAX_REPLY = 200
+    private const val KEPT_MESSAGES = 30
+    private const val VOICE_MSG = "Voice message"
     private const val STALE_FIX_MS = 2 * 60_000L
     private const val UNCONFIRMED_AFTER_MS = 60_000L
 }

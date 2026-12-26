@@ -2,12 +2,16 @@ package com.nervtech.probe
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import com.nervtech.sos.voice.JitterBuffer
+import com.nervtech.sos.voice.VoicePacket
 import org.junit.Test
 
 class VoiceTest {
-    private val key = ByteArray(16) { it.toByte() }
+    private val key = ByteArray(32) { it.toByte() }
 
     private fun frame(t: Int) = ByteArray(30) { t.toByte() }
 
@@ -29,9 +33,9 @@ class VoiceTest {
 
     private fun buffer(vararg packets: VoicePacket) = JitterBuffer(target = 6).also { b -> packets.forEach(b::push) }
 
-    @Test fun packetRoundTripIs214Bytes() {
+    @Test fun packetRoundTripIs218Bytes() {
         val sealed = packet(1, end = true).seal(key)
-        assertEquals(214, sealed.size)
+        assertEquals(218, sealed.size)
         val p = VoicePacket.open(sealed, key)!!
         assertEquals(listOf(7, 1, 103), listOf(p.stream, p.seq, p.time))
         assertEquals(true to false, p.end to p.start)
@@ -44,9 +48,36 @@ class VoiceTest {
         fun changed(i: Int) = sealed.copyOf().also { it[i] = (it[i] + 1).toByte() }
         assertNotNull(VoicePacket.open(changed(2), key)) // hop
         for (i in listOf(1, 3, 7, 11, 15, 16, sealed.size - 1)) assertNull("byte $i", VoicePacket.open(changed(i), key))
-        assertNull(VoicePacket.open(sealed, ByteArray(16)))
+        assertNull(VoicePacket.open(sealed, ByteArray(32)))
         assertNull(VoicePacket.open(sealed.copyOf(20), key))
         assertNull(VoicePacket.open("{}".toByteArray(), key))
+    }
+
+    @Test fun twoPhonesAgreeOnOneKeyPerDirection() {
+        val a = Session()
+        val b = Session()
+        assertNull(a.sendKey)
+        assertTrue(a.accept(b.hello) && b.accept(a.hello))
+        assertEquals(32, a.sendKey!!.size)
+        assertArrayEquals(a.sendKey, b.receiveKey)
+        assertArrayEquals(b.sendKey, a.receiveKey)
+        assertFalse(a.sendKey.contentEquals(a.receiveKey))
+        assertEquals(a.mine to b.mine, b.theirs to a.theirs)
+        val sealed = packet(1).seal(a.sendKey!!)
+        assertNotNull(VoicePacket.open(sealed, b.receiveKey!!))
+        assertNull(VoicePacket.open(sealed, b.sendKey!!))
+    }
+
+    @Test fun aLaterOrBrokenHelloChangesNothing() {
+        val a = Session()
+        val b = Session()
+        assertFalse(a.accept(a.hello)) // our own, echoed back
+        assertFalse(a.accept(b.hello.copyOf(40)))
+        assertNull(a.sendKey)
+        assertTrue(a.accept(b.hello))
+        val before = a.sendKey!!
+        assertFalse(a.accept(Session().hello))
+        assertArrayEquals(before, a.sendKey)
     }
 
     @Test fun reorderedPacketsPlayInOrderAndStopAtEnd() {
@@ -67,6 +98,14 @@ class VoiceTest {
     @Test fun twoLostPacketsAreConcealedInPartOnly() {
         val b = buffer(packet(0), packet(3, end = true))
         assertEquals(listOf(100, 101, 102, -1, -1, -1, 106, 107, 108, 109, 110, 111), b.drain())
+    }
+
+    @Test fun aStallDelaysAudioInsteadOfDroppingIt() {
+        val b = buffer(packet(0), packet(1))
+        repeat(16) { b.pop() } // 6 frames play, then 10 pops with nothing
+        b.push(packet(2, end = true)) // held up by the link, not lost
+        assertEquals(listOf(106, 107, 108), b.drain())
+        assertEquals(0, b.late)
     }
 
     @Test fun lostEndGoesQuietAfterHalfASecond() {

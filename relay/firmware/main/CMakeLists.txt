@@ -1,0 +1,28 @@
+idf_component_register(SRCS "main.cpp" INCLUDE_DIRS "../include"
+    REQUIRES bt nvs_flash esp_partition esp_timer esp_driver_gpio esp_driver_spi esp_driver_uart esp_driver_usb_serial_jtag
+             esp_system esp_hw_support esp_rom)
+
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    if(RELAY_ROLE STREQUAL "SCANNER")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE RELAY_SCANNER)
+    else()
+        if(RELAY_MODULE STREQUAL "WAVESHARE")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE RELAY_WAVESHARE)
+        endif()
+        # A copy of the core with smaller tables, so that it fits a C3. ../../core itself is not changed.
+        set(core "${COMPONENT_DIR}/../../core")
+        set(out "${CMAKE_CURRENT_BINARY_DIR}/core")
+        set(sizes "SLOTS = ${RELAY_SLOTS}, CLIPS = ${RELAY_CLIPS}, SEEN = ${RELAY_SEEN}, PHONES = ${RELAY_PHONES}")
+        file(READ "${core}/relay.h" h)
+        string(REGEX REPLACE "SLOTS = [0-9]+, CLIPS = [0-9]+, SEEN = [0-9]+, PHONES = [0-9]+" "${sizes}" h "${h}")
+        string(FIND "${h}" "${sizes}" found)
+        if(found EQUAL -1)
+            message(FATAL_ERROR "table sizes not found in core/relay.h")
+        endif()
+        file(WRITE "${out}/relay.h" "${h}")
+        configure_file("${core}/packet.h" "${out}/packet.h" COPYONLY)
+        configure_file("${core}/sha256.h" "${out}/sha256.h" COPYONLY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${core}/relay.h")
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${out}")
+    endif()
+endif()

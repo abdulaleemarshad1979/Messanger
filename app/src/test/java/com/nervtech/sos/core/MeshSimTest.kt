@@ -81,7 +81,7 @@ private class Sim {
                 if (out.type == Packet.AUDIO || out.type == Packet.BEACON) send(node, out, e.to, from)
                 else send(node, out, e.to, if (out.type == p.type) from else "")
             }
-            is Event.VoiceForAdmin -> { hit(node, "voice", e.ack.ackFor!!, e.audio); send(node, e.ack, from) }
+            is Event.VoiceForMe -> { hit(node, "voice", e.ack.ackFor!!, e.audio); send(node, e.ack, from) }
             is Event.ReplyForMe -> { hit(node, "reply", e.reply.id, e.reply); send(node, e.ack, from) }
             is Event.CallSignal -> {
                 e.relay?.let { send(node, it.packet, it.to, from) }

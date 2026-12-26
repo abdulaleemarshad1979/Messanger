@@ -8,7 +8,11 @@ import java.util.UUID
  * A "link" is whatever a transport calls one neighbour ("n:<endpoint>", "lan"); "" means created here.
  * Not thread-safe: call from one thread.
  */
-class Router(private val myDevice: String, private val isAdmin: Boolean, private val key: ByteArray) {
+class Router(private val myDevice: String, private val isAdmin: Boolean, private val key: ByteArray,
+    private val publicKey: String = "", // an admin's, sent in its beacons
+    /** Admin device id -> public key, heard latest last. Voice messages are encrypted to one of these. */
+    val adminKeys: MutableMap<String, String> = LinkedHashMap(),
+) {
 
     sealed interface Event {
         data class Drop(val reason: String) : Event
@@ -17,19 +21,21 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
         data class AckForMe(val ack: Packet) : Event
         /** Send [packet] on link [to]; null = every link except the one it came in on. */
         data class Relayed(val packet: Packet, val to: String? = null) : Event
-        /** All chunks arrived. [first] is chunk 0. */
-        class VoiceForAdmin(val first: Packet, val audio: ByteArray, val ack: Packet, val link: String) : Event
-        /** An admin's text answer to this phone. */
+        /** All chunks arrived. [first] is chunk 0; [callId] is set when the clip belongs to a call. */
+        class VoiceForMe(val first: Packet, val audio: ByteArray, val ack: Packet, val link: String, val callId: String) : Event
+        /** A text for this phone. */
         data class ReplyForMe(val reply: Packet, val ack: Packet, val link: String) : Event
         /**
-         * A ring, accept, hang-up or "taken" for this phone. [from] is the originating device id.
+         * A ring, accept, hang-up, "taken" or switch to push-to-talk for this phone. [from] is the originating device id.
          * [ack] (ring for an admin) goes back on [link]; [relay] must also be passed on; [chosen] is set for "taken".
          */
         data class CallSignal(
             val callId: String, val action: String, val from: String, val sender: String,
             val link: String = "", val ack: Packet? = null, val relay: Relayed? = null, val chosen: String = "",
+            val publicKey: String = "", val voice: Int = 0, // live voice protocol offered or chosen; 0 = none
         ) : Event
-        class CallAudio(val callId: String, val from: String, val seq: Int, val data: ByteArray) : Event
+        /** [prev] is the audio of packet seq - 1 again, in case that one was lost. */
+        class CallAudio(val callId: String, val from: String, val seq: Int, val data: ByteArray, val prev: ByteArray) : Event
         /** Consumed, nothing to do: a voice chunk waiting for the rest, or the ACK of our own ring. */
         data object Partial : Event
     }
@@ -89,6 +95,11 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
 
     private fun adminHint() = nearestAdmin()?.first ?: ANY_ADMIN
 
+    /** The admin to encrypt a voice message to: the closest one, else the last one whose key was heard. */
+    fun voiceAdmin(): Pair<String, String>? =
+        (nearestAdmin()?.first?.takeIf { it in adminKeys } ?: adminKeys.keys.lastOrNull())
+            ?.let { it to adminKeys.getValue(it) }
+
     // --- creating
 
     private fun packet(
@@ -113,17 +124,33 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
 
     fun isPending(id: String) = id in pending
 
-    /** Chunk ids are "<voiceId>.<index>"; the ACK and [isPending] use the voiceId. */
-    fun newVoice(sender: String, audio: ByteArray, now: Long, voiceId: String = UUID.randomUUID().toString(), loc: String = ""): List<Packet> {
+    /** My text [id] was acknowledged over an IoT relay: stop re-sending it on the mesh. */
+    fun settle(id: String) {
+        pending.remove(id)
+        outbox.remove("${Packet.REPLY}:$id")
+    }
+
+    /** This phone's own hang-ups that are still being re-sent. */
+    fun hangUps(): List<Packet> =
+        outbox.values.map { it.packet }.filter { it.type == Packet.CALL && it.id.endsWith(".$END.$myDevice") }
+
+    /**
+     * Chunk ids are "<voiceId>.<index>"; the ACK and [isPending] use the voiceId.
+     * For any admin, unless [target] and [callId] name the other end of a call.
+     */
+    fun newVoice(
+        sender: String, audio: ByteArray, now: Long, voiceId: String = UUID.randomUUID().toString(), loc: String = "",
+        target: String = "", callId: String = "",
+    ): List<Packet> {
         clock = now
-        val to = adminHint() // one admin for the whole clip
+        val to = target.ifEmpty { adminHint() } // one admin for the whole clip
         pending += voiceId
-        return Voice.split(audio).mapIndexed { i, body ->
+        return Voice.split(audio, callId).mapIndexed { i, body ->
             packet(Packet.VOICE, "$voiceId.$i", sender, body, to, now, loc = if (i == 0) loc else "").also { store(it, "") }
         }
     }
 
-    /** Admin's text answer to the phone [to]. */
+    /** A text to the phone [to] (a device id or [ANY_ADMIN]). */
     fun newReply(sender: String, to: String, text: String, now: Long, id: String = UUID.randomUUID().toString()): Packet {
         val p = packet(Packet.REPLY, id, sender, text, to, now)
         pending += id
@@ -135,27 +162,35 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
      * Signals are re-sent from the outbox for [CALL_TTL_MS], so a lost ring or hang-up still arrives.
      * [target] is a device id or [ANY_ADMIN]. "taken" names the [chosen] admin.
      */
-    fun newSignal(sender: String, action: String, target: String, callId: String, now: Long, chosen: String = ""): Packet {
+    fun newSignal(
+        sender: String, action: String, target: String, callId: String, now: Long, chosen: String = "",
+        publicKey: String = "", // ring and accept carry the caller's and the callee's
+        voice: Int = 0, // ring: protocol the caller can speak; accept: the one the callee chose. Only with a key
+    ): Packet {
         clock = now
         val to = if (action == RING && target == ANY_ADMIN) adminHint() else target
         val arg = if (action == TAKEN) chosen else target
-        val p = packet(Packet.CALL, "$callId.$action.$myDevice", sender, "$action:$arg", to, now, CALL_TTL_MS)
+        // An app that does not know the last field ignores it.
+        val msg = "$action:$arg" + (if (publicKey.isEmpty()) "" else ":$publicKey" + if (voice > 0) ":$voice" else "")
+        val p = packet(Packet.CALL, "$callId.$action.$myDevice", sender, msg, to, now, CALL_TTL_MS)
         settle(callId, action, myDevice)
         store(p, "")
         return p
     }
 
     /** Live audio is sent and forwarded once, never stored: late audio is worthless. */
-    fun newAudio(sender: String, target: String, callId: String, seq: Int, data: ByteArray, now: Long): Packet =
-        packet(
-            Packet.AUDIO, "$callId.$myDevice.$seq", sender, "$target:${Base64.getEncoder().encodeToString(data)}",
-            target, now, AUDIO_TTL_MS,
-        )
+    fun newAudio(
+        sender: String, target: String, callId: String, seq: Int, data: ByteArray, now: Long, prev: ByteArray = ByteArray(0),
+    ): Packet {
+        val b64 = Base64.getEncoder()
+        val msg = "$target:${b64.encodeToString(data)}.${b64.encodeToString(prev)}"
+        return packet(Packet.AUDIO, "$callId.$myDevice.$seq", sender, msg, target, now, AUDIO_TTL_MS)
+    }
 
     /** Admins only, every [BEACON_MS]: lets others find the closest admin. Sent once, never stored. */
     fun newBeacon(now: Long): Packet? =
         if (!isAdmin) null
-        else packet(Packet.BEACON, UUID.randomUUID().toString(), "admin@$myDevice", "", "", now, CALL_TTL_MS)
+        else packet(Packet.BEACON, UUID.randomUUID().toString(), "admin@$myDevice", publicKey, "", now, CALL_TTL_MS)
 
     private fun newAck(forId: String, to: String, now: Long): Packet {
         val who = if (isAdmin) "admin" else "user"
@@ -172,17 +207,20 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
 
     // --- sending again
 
+    /** On a slow link an SOS must not wait behind a voice clip of up to 64 packets. */
+    private fun rank(e: Pending) = when (e.packet.type) { Packet.SOS -> 0; Packet.VOICE -> 2; else -> 1 }
+
     /** Stored packets whose re-send time has come; send each by flooding, but not on [Due.except]. */
     fun due(now: Long): List<Due> {
         clock = now
-        return outbox.values.filter { now >= it.next && now <= it.packet.expiresAt }.map {
+        return outbox.values.filter { now >= it.next && now <= it.packet.expiresAt }.sortedBy(::rank).map {
             it.next = now + BACKOFF_MS.getOrElse(it.resends++) { MAX_BACKOFF_MS }
             Due(it.packet, it.from)
         }
     }
 
     /** Everything a newly connected link should get at once. */
-    fun pendingFor(link: String): List<Packet> = outbox.values.filter { it.from != link }.map { it.packet }
+    fun pendingFor(link: String): List<Packet> = outbox.values.filter { it.from != link }.sortedBy(::rank).map { it.packet }
 
     // --- receiving
 
@@ -223,16 +261,17 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
             if (callId to origin in ended || callId to p.to in ended) return Event.Drop("call ended")
             if (!forMe(p.to)) return forward(p, from, keep = false)
             val seq = p.id.substringAfterLast('.').toIntOrNull() ?: return Event.Drop("bad call packet")
-            val data = runCatching { Base64.getDecoder().decode(p.msg.substringAfter(':')) }.getOrNull()
-                ?: return Event.Drop("bad call packet")
-            return Event.CallAudio(callId, origin, seq, data)
+            val (data, prev) = runCatching { p.msg.substringAfter(':').split('.').map { Base64.getDecoder().decode(it) } }
+                .getOrNull()?.takeIf { it.size == 2 } ?: return Event.Drop("bad call packet")
+            return Event.CallAudio(callId, origin, seq, data, prev)
         }
-        val action = p.msg.substringBefore(':')
-        val arg = p.msg.substringAfter(':')
+        val parts = p.msg.split(':')
+        val action = parts[0]
+        val arg = parts.getOrElse(1) { "" }
         val mine = when (action) {
             // msg says what the caller wants, "to" only says which way to go: any admin that gets the ring takes it.
             RING -> if (arg == ANY_ADMIN) isAdmin && !busy else p.to == myDevice
-            ACCEPT, END -> forMe(p.to)
+            ACCEPT, END, PTT -> forMe(p.to)
             TAKEN -> isAdmin
             else -> return Event.Drop("bad call packet")
         }
@@ -246,6 +285,7 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
             ack = if (action == RING && arg == ANY_ADMIN) newAck(p.id, origin, now) else null,
             relay = if (p.to == ANY_ADMIN && (action == END || action == TAKEN)) forward(p, from, keep = true) as? Event.Relayed else null,
             chosen = if (action == TAKEN) arg else "",
+            publicKey = parts.getOrElse(2) { "" }, voice = parts.getOrNull(3)?.toIntOrNull() ?: 0,
         )
     }
 
@@ -272,12 +312,13 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
                 if ((admins[id] ?: 0) < now) outbox.values
                     .filter { it.packet.type == Packet.SOS || it.packet.type == Packet.VOICE }.forEach { it.next = now }
                 admins[id] = now + ROUTE_MS
+                if (p.msg.isNotEmpty()) { adminKeys.remove(id); adminKeys[id] = p.msg }
                 forward(p, from, keep = false)
             }
             Packet.SOS ->
                 if (isAdmin) Event.SosForAdmin(p, newAck(p.id, origin, now), from) else forward(p, from, keep = true)
             Packet.REPLY ->
-                if (p.to == myDevice) Event.ReplyForMe(p, newAck(p.id, origin, now), from) else forward(p, from, keep = true)
+                if (forMe(p.to)) Event.ReplyForMe(p, newAck(p.id, origin, now), from) else forward(p, from, keep = true)
             Packet.VOICE -> receiveVoice(p, from, now)
             else -> Event.Drop("unknown type")
         }
@@ -299,11 +340,13 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
         }
     }
 
-    private val partial = HashMap<String, Array<Pair<Packet, ByteArray>?>>() // admin only: voiceId -> chunks
+    private val partial = HashMap<String, Array<Pair<Packet, ByteArray>?>>() // clips for this phone: voiceId -> chunks
 
     private fun receiveVoice(p: Packet, from: String, now: Long): Event {
         val c = Voice.parse(p) ?: return Event.Drop("bad voice chunk")
-        if (!isAdmin) return forward(p, from, keep = true)
+        // A message is encrypted for one admin, so another admin passes it on.
+        val mine = if (c.callId.isEmpty()) isAdmin && (p.to == myDevice || p.to == ANY_ADMIN) else p.to == myDevice
+        if (!mine) return forward(p, from, keep = true)
         val parts = partial.getOrPut(c.voiceId) { arrayOfNulls(c.total) }
         if (parts.size != c.total) return Event.Drop("bad voice chunk")
         parts[c.index] = p to c.data
@@ -313,7 +356,7 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
         val audio = ByteArray(all.sumOf { it.second.size })
         all.fold(0) { at, (_, d) -> d.copyInto(audio, at); at + d.size }
         val first = all[0].first
-        return Event.VoiceForAdmin(first, audio, newAck(c.voiceId, first.path.first(), now), from)
+        return Event.VoiceForMe(first, audio, newAck(c.voiceId, first.path.first(), now), from, c.callId)
     }
 
     fun prune(now: Long) {
@@ -332,6 +375,8 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
         const val ACCEPT = "accept"
         const val END = "end"
         const val TAKEN = "taken"
+        /** The link is too weak for live audio: both ends go on with recorded clips. */
+        const val PTT = "ptt"
         const val ANY_ADMIN = "admin"
         const val CALL_TTL_MS = 30_000L
         const val AUDIO_TTL_MS = 5_000L

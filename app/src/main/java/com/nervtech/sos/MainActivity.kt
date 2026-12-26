@@ -31,11 +31,17 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Image
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +62,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.nervtech.sos.core.Loc
+import com.nervtech.sos.core.RelayWire
 import com.nervtech.sos.core.Router
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -72,7 +80,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Mesh.init(this)
         setContent {
-            MaterialTheme {
+            NervTheme {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
                     when {
                         !Mesh.loggedIn.value -> LoginScreen(::onLogin)
@@ -130,8 +138,13 @@ private fun LoginScreen(onLoggedIn: () -> Unit) {
     var pass by remember { mutableStateOf("") }
     var block by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    Box(Modifier.fillMaxSize()) {
+    Image(painterResource(R.drawable.hero_bg), null, Modifier.fillMaxSize().alpha(.22f), contentScale = ContentScale.Crop)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Nerv SOS", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            NervMark(Modifier.size(44.dp))
+            Text("NERV SOS", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
+        }
         Text("Offline emergency prototype. This device ID: ${Mesh.deviceId}")
         Text("This phone already relays SOS messages in the background. Log in only to send or receive.")
         Readiness()
@@ -150,6 +163,7 @@ private fun LoginScreen(onLoggedIn: () -> Unit) {
         Button({ error = Mesh.login(name, pass, block); if (error == null) onLoggedIn() }, Modifier.fillMaxWidth()) {
             Text("Log in")
         }
+    }
     }
 }
 
@@ -175,12 +189,12 @@ private fun Readiness() {
     if (!Mesh.locationOn.value) {
         Button(
             { ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)), modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Nerv.Danger), modifier = Modifier.fillMaxWidth(),
         ) { Text("Location is OFF - phones cannot find each other. Tap to turn on.", color = Color.White) }
     }
     AllowAllTheTime()
     Card(
-        colors = CardDefaults.cardColors(containerColor = if (ready) Color(0xFFDFF5E1) else Color(0xFFFFF3CD)),
+        colors = CardDefaults.cardColors(containerColor = if (ready) Nerv.Ok else Nerv.Warn),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp)) {
@@ -204,6 +218,33 @@ private fun Header(title: String, onLogout: () -> Unit) {
     }
 }
 
+// Short texts, also carried by IoT relays.
+@Composable
+private fun Messages(defaultTo: String) {
+    var to by rememberSaveable { mutableStateOf(defaultTo) }
+    var text by rememberSaveable { mutableStateOf("") }
+    val target = if (to.isBlank() && defaultTo.isEmpty()) null else RelayWire.parseTo(to, Mesh.deviceId)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Messages", fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+            to, { to = it.take(8) }, label = { Text(if (defaultTo.isEmpty()) "To (device ID)" else "To (Admin or device ID)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(), isError = target == null && to.isNotBlank(),
+            supportingText = { if (target == null) Text("Enter another phone's 6-character device ID") },
+        )
+        val max = Mesh.maxText()
+        OutlinedTextField(
+            text, { text = RelayWire.fit(it, max) }, label = { Text("Short message") }, modifier = Modifier.fillMaxWidth(),
+            supportingText = { Text("${text.toByteArray().size}/$max bytes") },
+        )
+        Button({ target?.let { Mesh.sendText(it, text); text = "" } }, enabled = target != null && text.isNotBlank()) { Text("Send") }
+        if (BleSos.problem.value.isNotEmpty()) Text(BleSos.problem.value)
+        Mesh.messages.take(5).forEach { m ->
+            val d = m.delivery
+            Text("${Mesh.fmt(m.at)}  ${if (d == null) "From" else "To"} ${m.peer}: ${m.text}" + (d?.let { "  [${it.label}]" } ?: ""))
+        }
+    }
+}
+
 @Composable
 private fun LogList(modifier: Modifier) {
     Column(modifier) {
@@ -223,26 +264,33 @@ private fun UserScreen(onLogout: () -> Unit) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Header("User", onLogout)
         Readiness()
-        OutlinedTextField(msg, { msg = it }, label = { Text("Message (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(msg, { msg = RelayWire.fit(it, Mesh.maxText()) }, label = { Text("Message (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Button(
             onClick = { Mesh.sendSos(msg) },
             shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
+            colors = ButtonDefaults.buttonColors(containerColor = Nerv.Danger),
             modifier = Modifier.size(200.dp).semantics { contentDescription = "Send SOS emergency alert" },
         ) { Text("SOS", fontSize = 48.sp, fontWeight = FontWeight.Black, color = Color.White) }
         CallPanel()
         val withMic = rememberWithMic()
         val idle = Call.state.value == Call.State.IDLE
         if (idle) Button({ withMic { Recorder.finish(); Call.start(Router.ANY_ADMIN) } }, Modifier.fillMaxWidth()) { Text("Call admin") }
-        val recording = Recorder.recording.value
-        if (idle) OutlinedButton(
-            { if (recording) Recorder.finish() else withMic { Recorder.start(ctx) } },
-            Modifier.fillMaxWidth(),
-        ) { Text(if (recording) "Recording... tap to stop and send" else "Record voice message (${Recorder.MAX_SECONDS} s max)") }
+        if (idle) RecordButton()
+        Mesh.lastClip.value?.let { id -> OutlinedButton({ Mesh.playVoice(id) }, Modifier.fillMaxWidth(), enabled = !Recorder.recording.value) { Text("Play last voice message") } }
         Text("Your location is sent with the SOS and voice messages.")
         Text(Mesh.status.value, fontWeight = FontWeight.SemiBold)
+        if (BleSos.state.value.isNotEmpty()) Text(BleSos.state.value)
+        Messages("Admin")
         LogList(Modifier.height(240.dp).fillMaxWidth()) // fixed: the screen above now scrolls
     }
+}
+
+/** Two taps, as a cleared SOS cannot be brought back. */
+@Composable
+private fun ClearButton(label: String, onClear: () -> Unit) {
+    var sure by remember { mutableStateOf(false) }
+    LaunchedEffect(sure) { if (sure) { delay(4_000); sure = false } }
+    OutlinedButton({ if (sure) { sure = false; onClear() } else sure = true }) { Text(if (sure) "Tap again to clear" else label) }
 }
 
 @Composable
@@ -254,7 +302,7 @@ private fun AdminScreen(onLogout: () -> Unit) {
         Header("Admin", onLogout)
         CallPanel()
         if (Mesh.alarming.value) {
-            Button(Mesh::silence, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)), modifier = Modifier.fillMaxWidth()) {
+            Button(Mesh::silence, colors = ButtonDefaults.buttonColors(containerColor = Nerv.Danger), modifier = Modifier.fillMaxWidth()) {
                 Text("SOS RECEIVED - tap to silence alarm", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
@@ -263,7 +311,13 @@ private fun AdminScreen(onLogout: () -> Unit) {
             item { Text(if (Mesh.peers.intValue > 0 || Mesh.lanUp.value) "Listening for SOS" else "Listening - no nearby devices yet", fontWeight = FontWeight.Bold) }
             item { Readiness() }
             item { Text(Mesh.status.value, fontWeight = FontWeight.SemiBold) }
-            item { Text("Received SOS (${Mesh.received.size})", fontWeight = FontWeight.Bold) }
+            item { Messages("") }
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Received SOS (${Mesh.received.size})", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                    if (Mesh.received.isNotEmpty()) ClearButton("Clear all") { Mesh.clear(Mesh.received.toList()) }
+                }
+            }
             items(Mesh.received, key = { it.id }) { r ->
                 Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Column(Modifier.padding(12.dp)) {
@@ -272,13 +326,13 @@ private fun AdminScreen(onLogout: () -> Unit) {
                         Text("App relays: ${r.appHops}  |  path ${r.path}")
                         Text("Last link: ${r.via}")
                         var reply by rememberSaveable(r.id) { mutableStateOf("") }
-                        OutlinedTextField(reply, { reply = it }, label = { Text("Reply") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(reply, { reply = RelayWire.fit(it, Mesh.maxText()) }, label = { Text("Reply") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedButton({ Mesh.sendReply(r.sender, reply); reply = "" }, enabled = reply.isNotBlank()) { Text("Send reply") }
                         if (Call.state.value == Call.State.IDLE) {
                             OutlinedButton({ withMic { Mesh.silence(); Call.start(r.sender.substringAfterLast('@')) } }) { Text("Call back") }
                         }
                         if (Mesh.voiceFile(r.id).exists()) {
-                            Button({ Mesh.playVoice(r.id) }) { Text("Play voice message") }
+                            Button({ Mesh.playVoice(r.id) }, enabled = !Recorder.recording.value) { Text("Play voice message") }
                         }
                         val loc = Loc.parse(r.loc)
                         Text("Location: ${loc?.describe(r.receivedAt) ?: "not available"}")
@@ -287,6 +341,7 @@ private fun AdminScreen(onLogout: () -> Unit) {
                             runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                                 .onFailure { Mesh.log("No map app installed to open ${loc.lat}, ${loc.lon}") }
                         }) { Text("Open in map") }
+                        ClearButton("Clear") { Mesh.clear(listOf(r)) }
                     }
                 }
             }

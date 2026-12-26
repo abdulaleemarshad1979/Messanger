@@ -1,0 +1,19 @@
+{
+ "summary": [
+  "<b>Pushkaralu, passes:</b> a pole every 100 m (44 poles for 4.3 km), 5.8 GHz links between poles on 4 channels, 4 Bluetooth radios per pole, and one phone syncing for 10. With 8 channels it also carries 2.5 times the crowd; that needs the 5.15-5.25 GHz band as well, since only 7 fit in 5.725-5.875 GHz.",
+  "<b>The pasted plan fails:</b> SOS gets through, texts and voice notes do not. Changing HaLow alone does not fix it: Bluetooth syncing and channel capacity are limits too. HaLow also stays held back by Indian rules: 25 mW, 1 MHz wide, 10% airtime.",
+  "<b>One phone syncing for 10 is essential and not in the app yet.</b> Without it only 10% of texts arrive in time.",
+  "<b>Cyclone drone:</b> at 50 m up its 5.8 GHz link holds at 2 km, with a directional antenna on a 5 m mast at the base. With an antenna facing down it serves phones within about 100 m outdoors and 25 m indoors, so it must fly over people in passes, not hover over a village."
+ ],
+ "limits": [
+  "Nothing here is a field measurement. First check on site: the real phone-to-pole range in a crowd. It decides the pole spacing.",
+  "Assumed, not measured: phone power 15 dBm, 5 dB lost in the hand, 15 dB lost in a packed crowd, 12 dB through a house, building heights, how often people send.",
+  "Drone antenna shapes are textbook ones. The drone test covers the phone's Wi-Fi signal up to the drone, not Bluetooth.",
+  "The drone link passes at 2 km with 1.3 dB more than the 10 dB safety margin. At a few shorter distances ground reflections cut that margin to about 8.5 dB.",
+  "At 100 m spacing, 83% of the crowd strip reaches a pole directly. The 97% counts one hop through another phone with the app.",
+  "The crowd test counts every phone as covered and every pole as working. Each pole needs two 5.8 GHz radios, one per neighbour.",
+  "Coverage was traced for six poles near Saraswathi Ghat. The riverbank line is estimated from the buildings.",
+  "No trees, rain, wind, terrain or interference from other Wi-Fi. Only 348 buildings of Bapatla are mapped.",
+  "Message traffic over the drone link was not simulated, only its signal."
+ ]
+}

@@ -1,4 +1,4 @@
-package com.nervtech.probe
+package com.nervtech.sos.voice
 
 import java.util.TreeMap
 import java.util.TreeSet
@@ -60,17 +60,22 @@ class JitterBuffer(private val target: Int = 15, private val cap: Int = 50) {
             playing = false
             return null
         }
+        // Newer audio is here, so frames still missing are lost: pass over the time already concealed while waiting.
+        while (misses > 0 && slots.isNotEmpty() && !slots.containsKey(head)) { head++; misses-- }
         val slot = slots.remove(head)
         if (slot == null) {
             if (slots.isNotEmpty() && slots.firstKey() - head > target) { // the next burst: fill up again
                 playing = false
                 return null
             }
-            if (slots.isEmpty() && ++misses >= GIVE_UP) { // END lost, or the link is gone
-                playing = false
-                return null
-            }
-            head++
+            // Nothing newer either: most likely late, not lost (a reliable link stalls, then floods), so hold position.
+            if (slots.isEmpty()) {
+                if (++misses >= GIVE_UP) { // END lost, or the link is gone
+                    playing = false
+                    misses = 0
+                    return null
+                }
+            } else head++
             concealed++
             return CONCEAL
         }

@@ -2,9 +2,6 @@ package com.nervtech.probe
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -15,30 +12,25 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.nervtech.sos.voice.Talk
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.*
 import java.io.IOException
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 /**
+ * Direct radio link between two phones (Nearby Connections, as Nerv SOS uses): no internet, no shared Wi-Fi.
  * One phone echoes, the other pings and times each packet's return. Echoing means both directions carry the full
  * rate at once, so a pass also covers the radio load of a full-duplex call.
  * role=talk is the live push-to-talk test on both phones; host=true makes one of them the Nearby advertiser.
  * role=loop runs the talk path on one phone: 3 s of microphone through packet and jitter buffer to its speaker.
- * Extras: role=echo|ping|talk|loop, link=udp|nearby, lock=true|false, peer=<ip>, conn=balanced, secs=30,
- * delay=<seconds before measuring, to unplug and walk>.
+ * Extras: role=echo|ping|talk|loop, conn=balanced, secs=30, delay=<seconds before measuring, to unplug and walk>.
  */
 @SuppressLint("MissingPermission") // run.sh installs with -g, which grants everything
 class ProbeActivity : Activity() {
     private lateinit var view: TextView
-    private var lock: WifiManager.WifiLock? = null
-    private var multicast: WifiManager.MulticastLock? = null
-    private var socket: DatagramSocket? = null
     private var nearby: ConnectionsClient? = null
     @Volatile private var running = true
     private lateinit var tag: String
@@ -47,7 +39,8 @@ class ProbeActivity : Activity() {
     private class Run(val first: Int, val sentNs: LongArray, val backNs: LongArray)
     @Volatile private var current: Run? = null
 
-    @Volatile private var talk: Talk? = null
+    @Volatile private var talk: Talk? = null // made once the other phone's key is here
+    private val session by lazy { Session() }
     @Volatile private var toPeer: ((ByteArray) -> Unit)? = null // set once the link is up
     private val sender = Executors.newSingleThreadExecutor()
 
@@ -59,25 +52,19 @@ class ProbeActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
 
         val role = intent.getStringExtra("role") ?: return say("Start me from probe/run.sh")
-        val link = intent.getStringExtra("link") ?: "udp"
-        val useLock = intent.getBooleanExtra("lock", false)
-        tag = "role=$role link=$link lock=$useLock"
-
-        val wifi = applicationContext.getSystemService(WifiManager::class.java)
-        multicast = wifi.createMulticastLock("probe").apply { acquire() }
-        if (useLock) {
-            val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            lock = wifi.createWifiLock(mode, "probe").apply { acquire() }
-        }
+        tag = "role=$role"
         if (role == "loop") return run { thread { loopback() } }
         if (role == "talk") showTalk()
-        if (link == "nearby") startNearby(role) else thread { startUdp(role) }
+        startNearby(role)
     }
 
     private fun loopback() {
-        val listener = Talk(this, {}, ::say)
-        val talker = Talk(this, { listener.receive(it) }, ::say)
+        lateinit var talker: Talk
+        val a = Session()
+        val b = Session()
+        check(a.accept(b.hello) && b.accept(a.hello))
+        val listener = Talk(this, b.sendKey!!, b.receiveKey!!, { talker.receive(it) }, ::say)
+        talker = Talk(this, a.sendKey!!, a.receiveKey!!, { listener.receive(it) }, ::say)
         Thread.sleep(500) // decoder and audio mode ready
         talker.press()
         Thread.sleep(3000)
@@ -105,16 +92,14 @@ class ProbeActivity : Activity() {
 
     @SuppressLint("ClickableViewAccessibility") // hold-to-talk test tool
     private fun showTalk() {
-        val session = Talk(this, { data -> sender.execute { runCatching { toPeer?.invoke(data) } } }, ::say)
-        talk = session
         val counters = TextView(this).apply { setPadding(32, 24, 32, 24) }
         val button = Button(this).apply {
             text = "HOLD TO TALK"
             textSize = 24f
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> session.press()
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> session.release()
+                    MotionEvent.ACTION_DOWN -> talk?.press() ?: say("no key from the other phone yet")
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> talk?.release()
                 }
                 true
             }
@@ -130,65 +115,27 @@ class ProbeActivity : Activity() {
             var last = ""
             override fun run() {
                 if (!running) return
-                counters.text = session.counters
-                if (session.counters != last) Log.i("PROBE", "TALK ${session.counters}")
-                last = session.counters
+                toLink(session.hello)
+                val now = (session.theirs?.let { "encrypted. you ${session.mine} / other $it" } ?: "no key yet, not sending audio") +
+                    "\n${talk?.counters.orEmpty()}"
+                counters.text = now
+                if (now != last) Log.i("PROBE", "TALK $now")
+                last = now
                 counters.postDelayed(this, 1000)
             }
         })
     }
 
-    /** Held is not the same as active: run.sh reads the active state from dumpsys. */
-    private fun conditions(): String {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        @Suppress("DEPRECATION")
-        val caps = cm.allNetworks.mapNotNull(cm::getNetworkCapabilities)
-            .firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
-        return "lockHeld=${lock?.isHeld == true} screenOn=${getSystemService(PowerManager::class.java).isInteractive} " +
-            "wifi=${caps != null} internet=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)} " +
-            "validated=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} nearbyQuality=$quality"
+    private fun toLink(data: ByteArray) = sender.execute { runCatching { toPeer?.invoke(data) }.onFailure { say("send failed: $it") } }
+
+    /** The key exchange is the probe's own; [Talk] starts once it is done. Main thread. */
+    private fun talkData(data: ByteArray) {
+        if (data.firstOrNull() != Session.HELLO) talk?.receive(data)
+        else if (session.accept(data) && talk == null) talk = Talk(this, session.sendKey!!, session.receiveKey!!, ::toLink, ::say)
     }
 
-    private fun startUdp(role: String) {
-        try {
-            val s = if (role == "ping") DatagramSocket() else DatagramSocket(PORT)
-            socket = s
-            s.broadcast = true
-            val cm = getSystemService(ConnectivityManager::class.java)
-            // Without this a no-internet Wi-Fi is skipped in favour of mobile data. A hotspot host has no such network.
-            @Suppress("DEPRECATION")
-            cm.allNetworks.firstOrNull { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
-                ?.bindSocket(s)
-            say("READY $tag ${conditions()}")
-            if (role == "talk") {
-                val peer = InetAddress.getByName(intent.getStringExtra("peer"))
-                toPeer = { s.send(DatagramPacket(it, it.size, peer, PORT)) }
-                receive(s) { data, _ -> talk?.receive(data) }
-            } else if (role != "echo") {
-                val peer = InetAddress.getByName(intent.getStringExtra("peer"))
-                thread { receive(s) { data, _ -> back(data) } }
-                measure { s.send(DatagramPacket(it, it.size, peer, PORT)) }
-            } else {
-                receive(s) { data, from -> s.send(DatagramPacket(data, data.size, from.address, from.port)) }
-            }
-        } catch (e: Exception) {
-            say("FAILED $tag $e")
-        }
-    }
-
-    private fun receive(s: DatagramSocket, handle: (ByteArray, DatagramPacket) -> Unit) {
-        val buf = ByteArray(8192)
-        while (running) {
-            try {
-                val p = DatagramPacket(buf, buf.size)
-                s.receive(p)
-                handle(buf.copyOf(p.length), p)
-            } catch (e: IOException) {
-                if (running) say("FAILED $tag $e")
-                return
-            }
-        }
-    }
+    private fun conditions() =
+        "screenOn=${getSystemService(PowerManager::class.java).isInteractive} nearbyQuality=$quality"
 
     private fun startNearby(role: String) {
         val client = Nearby.getConnectionsClient(this).also { nearby = it }
@@ -200,11 +147,13 @@ class ProbeActivity : Activity() {
                 val data = p.asBytes() ?: return
                 when (role) {
                     "echo" -> client.sendPayload(id, Payload.fromBytes(data))
-                    "talk" -> talk?.receive(data)
+                    "talk" -> talkData(data)
                     else -> back(data)
                 }
             }
-            override fun onPayloadTransferUpdate(id: String, u: PayloadTransferUpdate) {}
+            override fun onPayloadTransferUpdate(id: String, u: PayloadTransferUpdate) {
+                if (u.status == PayloadTransferUpdate.Status.FAILURE) say("transfer failed $tag")
+            }
         }
         val lifecycle = object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(id: String, info: ConnectionInfo) { client.acceptConnection(id, payloads) }
@@ -215,7 +164,7 @@ class ProbeActivity : Activity() {
                 client.stopDiscovery()
                 client.stopAdvertising()
                 if (role == "talk") {
-                    toPeer = { client.sendPayload(id, Payload.fromBytes(it)) }
+                    toPeer = { client.sendPayload(id, Payload.fromBytes(it)).addOnFailureListener { e -> say("send failed: ${e.message}") } }
                     return
                 }
                 peer = id
@@ -233,7 +182,8 @@ class ProbeActivity : Activity() {
             client.startAdvertising(
                 role, SERVICE, lifecycle,
                 AdvertisingOptions.Builder().setStrategy(strategy).setConnectionType(type).build(),
-            ).addOnFailureListener { say("FAILED $tag $it") }
+            ).addOnSuccessListener { say("advertising $tag") }
+                .addOnFailureListener { say("FAILED $tag $it") }
         } else {
             client.startDiscovery(
                 SERVICE,
@@ -245,7 +195,8 @@ class ProbeActivity : Activity() {
                     override fun onEndpointLost(id: String) {}
                 },
                 DiscoveryOptions.Builder().setStrategy(strategy).build(),
-            ).addOnFailureListener { say("FAILED $tag $it") }
+            ).addOnSuccessListener { say("searching $tag") }
+                .addOnFailureListener { say("FAILED $tag $it") }
         }
     }
 
@@ -297,17 +248,13 @@ class ProbeActivity : Activity() {
         running = false
         talk?.close()
         sender.shutdownNow()
-        socket?.close()
         nearby?.run { stopAdvertising(); stopDiscovery(); stopAllEndpoints() }
-        lock?.release()
-        multicast?.release()
         super.onDestroy()
     }
 
     private companion object {
-        const val PORT = 47475 // not the app's 47474
         const val SERVICE = "com.nervtech.probe"
         // name, bytes per packet, ms between packets: the proposed binary voice packet, and today's JSON one.
-        val PROFILES = listOf(Triple("binary60", 214, 60), Triple("json160", 934, 160))
+        val PROFILES = listOf(Triple("binary60", 218, 60), Triple("json160", 934, 160))
     }
 }

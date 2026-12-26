@@ -29,8 +29,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
+        android:icon="@mipmap/ic_launcher"
         android:label="Nerv SOS"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+set(RELAY_ROLE "A" CACHE STRING "A: controller, SCANNER: boards B and C")
+set(RELAY_MODULE "ISC" CACHE STRING "ISC or WAVESHARE")
+# Core table sizes (core default: 128, 6, 2048, 6144). README: RAM.
+set(RELAY_SLOTS 128 CACHE STRING "message slots")
+set(RELAY_CLIPS 1 CACHE STRING "voice clips, at least 1")
+set(RELAY_SEEN 2048 CACHE STRING "replay ids")
+set(RELAY_PHONES 3072 CACHE STRING "phone directory, a multiple of 16")
+set(COMPONENTS main)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(relay)

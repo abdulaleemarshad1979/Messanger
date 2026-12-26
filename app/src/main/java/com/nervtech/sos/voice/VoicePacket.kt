@@ -1,4 +1,4 @@
-package com.nervtech.probe
+package com.nervtech.sos.voice
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -9,8 +9,8 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * docs/VOICE_PROTOCOL.md section 3. Little endian:
  *   0 0xA1 | 1 type(bits 0-2) START(3) END(4) | 2 hop | 3 stream(4) | 7 seq(4) | 11 time(4) | 15 codec(0-2) n(3-6)
- *   16 frames as [length][bytes], n new ones then the previous packet's, encrypted | tag(12)
- * AES-128-GCM authenticates every header byte except hop, which relays change.
+ *   16 frames as [length][bytes], n new ones then the previous packet's, encrypted | tag(16)
+ * AES-256-GCM (the key length decides) with a 128-bit tag authenticates every header byte except hop, which relays change.
  */
 class VoicePacket(
     val stream: Int,            // random per talker per call
@@ -25,6 +25,7 @@ class VoicePacket(
     val hop: Int = 5,
 ) {
     fun seal(key: ByteArray): ByteArray {
+        require(key.size == 32) { "AES-256 only" }
         require(frames.size <= 15 && (frames + prev).all { it.size in 1..255 }) { "bad frames" }
         val header = ByteBuffer.allocate(HEADER).order(ByteOrder.LITTLE_ENDIAN)
             .put(MAGIC).put((type or (if (start) 8 else 0) or (if (end) 16 else 0)).toByte()).put(hop.toByte())
@@ -39,7 +40,7 @@ class VoicePacket(
         const val AUDIO = 1
         const val OPUS = 1
         const val HEADER = 16
-        private const val TAG = 12
+        private const val TAG = 16
 
         private fun cipher(mode: Int, key: ByteArray, header: ByteArray): Cipher {
             // Nonce = stream, type, seq: unique per key as long as each type keeps its own counter.

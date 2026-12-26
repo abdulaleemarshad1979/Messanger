@@ -1,0 +1,610 @@
+{
+ "poles": [],
+ "coverage": [],
+ "drone": [
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 500,
+   "base_dbi": 6,
+   "rssi": -67.1,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 500,
+   "base_dbi": 15,
+   "rssi": -67.1,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 1000,
+   "base_dbi": 6,
+   "rssi": -75.1,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 1000,
+   "base_dbi": 15,
+   "rssi": -75.1,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 1500,
+   "base_dbi": 6,
+   "rssi": -77.5,
+   "mbps": 3.0,
+   "mcs": "6",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 1500,
+   "base_dbi": 15,
+   "rssi": -77.5,
+   "mbps": 3.0,
+   "mcs": "6",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 2000,
+   "base_dbi": 6,
+   "rssi": -74.0,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 2000,
+   "base_dbi": 15,
+   "rssi": -74.0,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 3000,
+   "base_dbi": 6,
+   "rssi": -79.2,
+   "mbps": 2.0,
+   "mcs": "4",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 30,
+   "dist": 3000,
+   "base_dbi": 15,
+   "rssi": -79.2,
+   "mbps": 2.0,
+   "mcs": "4",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 500,
+   "base_dbi": 6,
+   "rssi": -68.3,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 500,
+   "base_dbi": 15,
+   "rssi": -68.3,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 1000,
+   "base_dbi": 6,
+   "rssi": -73.1,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 1000,
+   "base_dbi": 15,
+   "rssi": -73.1,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 1500,
+   "base_dbi": 6,
+   "rssi": -86.3,
+   "mbps": 1.0,
+   "mcs": "2",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 1500,
+   "base_dbi": 15,
+   "rssi": -86.3,
+   "mbps": 1.0,
+   "mcs": "2",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 2000,
+   "base_dbi": 6,
+   "rssi": -76.2,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 2000,
+   "base_dbi": 15,
+   "rssi": -76.2,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 3000,
+   "base_dbi": 6,
+   "rssi": -77.4,
+   "mbps": 3.0,
+   "mcs": "6",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 50,
+   "dist": 3000,
+   "base_dbi": 15,
+   "rssi": -77.4,
+   "mbps": 3.0,
+   "mcs": "6",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 500,
+   "base_dbi": 6,
+   "rssi": -67.5,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 500,
+   "base_dbi": 15,
+   "rssi": -67.5,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 1000,
+   "base_dbi": 6,
+   "rssi": -77.1,
+   "mbps": 3.0,
+   "mcs": "6",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 1000,
+   "base_dbi": 15,
+   "rssi": -77.1,
+   "mbps": 3.0,
+   "mcs": "6",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 1500,
+   "base_dbi": 6,
+   "rssi": -73.7,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 1500,
+   "base_dbi": 15,
+   "rssi": -73.7,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 2000,
+   "base_dbi": 6,
+   "rssi": -88.1,
+   "mbps": 1.0,
+   "mcs": "2",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 2000,
+   "base_dbi": 15,
+   "rssi": -88.1,
+   "mbps": 1.0,
+   "mcs": "2",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 3000,
+   "base_dbi": 6,
+   "rssi": -78.8,
+   "mbps": 2.7,
+   "mcs": "5",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "alt": 70,
+   "dist": 3000,
+   "base_dbi": 15,
+   "rssi": -78.8,
+   "mbps": 2.7,
+   "mcs": "5",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 500,
+   "base_dbi": 6,
+   "rssi": -62.7,
+   "mbps": 26,
+   "mcs": "3",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 500,
+   "base_dbi": 15,
+   "rssi": -59.7,
+   "mbps": 39,
+   "mcs": "4",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 1000,
+   "base_dbi": 6,
+   "rssi": -68.7,
+   "mbps": 13,
+   "mcs": "1",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 1000,
+   "base_dbi": 15,
+   "rssi": -65.7,
+   "mbps": 19.5,
+   "mcs": "2",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 1500,
+   "base_dbi": 6,
+   "rssi": -72.8,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 1500,
+   "base_dbi": 15,
+   "rssi": -69.8,
+   "mbps": 6.5,
+   "mcs": "0",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 2000,
+   "base_dbi": 6,
+   "rssi": -77.4,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 2000,
+   "base_dbi": 15,
+   "rssi": -74.4,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 3000,
+   "base_dbi": 6,
+   "rssi": -84.4,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 30,
+   "dist": 3000,
+   "base_dbi": 15,
+   "rssi": -81.4,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 500,
+   "base_dbi": 6,
+   "rssi": -62.4,
+   "mbps": 26,
+   "mcs": "3",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 500,
+   "base_dbi": 15,
+   "rssi": -59.4,
+   "mbps": 39,
+   "mcs": "4",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 1000,
+   "base_dbi": 6,
+   "rssi": -68.7,
+   "mbps": 13,
+   "mcs": "1",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 1000,
+   "base_dbi": 15,
+   "rssi": -65.7,
+   "mbps": 19.5,
+   "mcs": "2",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 1500,
+   "base_dbi": 6,
+   "rssi": -72.6,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 1500,
+   "base_dbi": 15,
+   "rssi": -69.6,
+   "mbps": 6.5,
+   "mcs": "0",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 2000,
+   "base_dbi": 6,
+   "rssi": -73.7,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 2000,
+   "base_dbi": 15,
+   "rssi": -70.7,
+   "mbps": 6.5,
+   "mcs": "0",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 3000,
+   "base_dbi": 6,
+   "rssi": -76.8,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 50,
+   "dist": 3000,
+   "base_dbi": 15,
+   "rssi": -73.8,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 500,
+   "base_dbi": 6,
+   "rssi": -62.9,
+   "mbps": 26,
+   "mcs": "3",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 500,
+   "base_dbi": 15,
+   "rssi": -59.9,
+   "mbps": 39,
+   "mcs": "4",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 1000,
+   "base_dbi": 6,
+   "rssi": -68.7,
+   "mbps": 13,
+   "mcs": "1",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 1000,
+   "base_dbi": 15,
+   "rssi": -65.7,
+   "mbps": 19.5,
+   "mcs": "2",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 1500,
+   "base_dbi": 6,
+   "rssi": -69.9,
+   "mbps": 6.5,
+   "mcs": "0",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 1500,
+   "base_dbi": 15,
+   "rssi": -66.9,
+   "mbps": 19.5,
+   "mcs": "2",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 2000,
+   "base_dbi": 6,
+   "rssi": -73.2,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 2000,
+   "base_dbi": 15,
+   "rssi": -70.2,
+   "mbps": 6.5,
+   "mcs": "0",
+   "ok": true
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 3000,
+   "base_dbi": 6,
+   "rssi": -74.7,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "wifi5",
+   "alt": 70,
+   "dist": 3000,
+   "base_dbi": 15,
+   "rssi": -71.7,
+   "mbps": 6.5,
+   "mcs": "0",
+   "ok": true
+  }
+ ],
+ "drone_phone": [],
+ "map": {
+  "buildings": 348
+ }
+}

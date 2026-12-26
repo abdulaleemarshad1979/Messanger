@@ -40,7 +40,7 @@ data class Packet(
         .toString()
 
     companion object {
-        const val VERSION = 3
+        const val VERSION = 5
         const val SOS = "SOS"
         const val ACK = "ACK"
         const val VOICE = "VOICE"

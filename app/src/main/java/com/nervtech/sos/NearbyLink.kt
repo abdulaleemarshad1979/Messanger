@@ -57,7 +57,9 @@ class NearbyLink(
         override fun onPayloadReceived(id: String, p: Payload) {
             p.asBytes()?.let { onBytes(it, "Nearby from ${connected[id] ?: id}", link(id)) }
         }
-        override fun onPayloadTransferUpdate(id: String, u: PayloadTransferUpdate) {}
+        override fun onPayloadTransferUpdate(id: String, u: PayloadTransferUpdate) {
+            if (u.status == PayloadTransferUpdate.Status.FAILURE) logOnce("Nearby transfer to or from ${connected[id] ?: id} failed")
+        }
     }
 
     private val lifecycle = object : ConnectionLifecycleCallback() {
@@ -180,6 +182,19 @@ class NearbyLink(
     fun send(b: ByteArray, to: String? = null, except: String = "") {
         val ids = connected.keys.filter { if (to != null) link(it) == to else link(it) != except }
         if (ids.isNotEmpty()) client.sendPayload(ids, Payload.fromBytes(b))
+            .addOnFailureListener { logOnce("Nearby send failed: ${it.message}") }
+    }
+
+    /** The device behind [link], if that is a direct connection of mine. */
+    fun device(link: String): String? = connected[link.removePrefix(PREFIX)].takeIf { link.startsWith(PREFIX) }
+
+    fun isDirect(device: String) = device in connected.values
+
+    /** To the neighbour [device] and nobody else, for live voice. [failed] runs if the packet cannot go. */
+    fun sendTo(device: String, b: ByteArray, failed: (String) -> Unit) {
+        val ids = connected.filterValues { it == device }.keys.toList()
+        if (ids.isEmpty()) return failed("no direct link")
+        client.sendPayload(ids, Payload.fromBytes(b)).addOnFailureListener { failed(it.message ?: "refused") }
     }
 
     fun stop() {
@@ -190,7 +205,7 @@ class NearbyLink(
     }
 
     companion object {
-        const val SERVICE_ID = "com.nervtech.sos.v3"
+        const val SERVICE_ID = "com.nervtech.sos.v5"
         const val PREFIX = "n:"
         // NON_DISRUPTIVE never moves the phone to a faster radio, which would drop its other links (needed to
         // relay); the price is Bluetooth speed only. Change to ConnectionType.BALANCED to compare.

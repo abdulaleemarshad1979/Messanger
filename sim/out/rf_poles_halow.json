@@ -1,0 +1,114 @@
+{
+ "poles": [
+  {
+   "band": "halow",
+   "spacing": 500,
+   "skip": 1,
+   "ok": false,
+   "why": "no line of sight along the bank"
+  },
+  {
+   "band": "halow",
+   "spacing": 300,
+   "skip": 1,
+   "ok": false,
+   "why": "no line of sight along the bank"
+  },
+  {
+   "band": "halow",
+   "spacing": 250,
+   "skip": 1,
+   "nodes": 18,
+   "worst_rssi": -69.1,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "spacing": 250,
+   "skip": 2,
+   "nodes": 18,
+   "worst_rssi": -221.9,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "halow",
+   "spacing": 250,
+   "skip": 3,
+   "nodes": 18,
+   "worst_rssi": -221.9,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "halow",
+   "spacing": 150,
+   "skip": 1,
+   "nodes": 30,
+   "worst_rssi": -68.8,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "spacing": 150,
+   "skip": 2,
+   "nodes": 30,
+   "worst_rssi": -221.9,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "halow",
+   "spacing": 150,
+   "skip": 3,
+   "nodes": 30,
+   "worst_rssi": -221.9,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "halow",
+   "spacing": 100,
+   "skip": 1,
+   "nodes": 44,
+   "worst_rssi": -63.9,
+   "mbps": 3.3,
+   "mcs": "7",
+   "ok": true
+  },
+  {
+   "band": "halow",
+   "spacing": 100,
+   "skip": 2,
+   "nodes": 44,
+   "worst_rssi": -221.9,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  },
+  {
+   "band": "halow",
+   "spacing": 100,
+   "skip": 3,
+   "nodes": 44,
+   "worst_rssi": -221.9,
+   "mbps": 0,
+   "mcs": null,
+   "ok": false
+  }
+ ],
+ "coverage": [],
+ "drone": [],
+ "drone_phone": [],
+ "map": {
+  "buildings": 2264
+ }
+}

@@ -1,0 +1,205 @@
+{
+ "library": "libopus 1.6.1",
+ "fec_used": {
+  "6000": false,
+  "8000": false,
+  "12000": false,
+  "16000": false,
+  "20000": true,
+  "24000": true
+ },
+ "rows": [
+  {
+   "name": "Opus 6k + built-in FEC",
+   "packet_ms": 60,
+   "on_air_kbps": 6.0,
+   "loss": 0,
+   "pesq": 2.25,
+   "stoi": 0.917
+  },
+  {
+   "name": "Opus 6k + built-in FEC",
+   "packet_ms": 60,
+   "on_air_kbps": 6.0,
+   "loss": 5,
+   "pesq": 1.95,
+   "stoi": 0.893
+  },
+  {
+   "name": "Opus 6k + built-in FEC",
+   "packet_ms": 60,
+   "on_air_kbps": 6.0,
+   "loss": 10,
+   "pesq": 1.68,
+   "stoi": 0.853
+  },
+  {
+   "name": "Opus 6k + built-in FEC",
+   "packet_ms": 60,
+   "on_air_kbps": 6.0,
+   "loss": 20,
+   "pesq": 1.4,
+   "stoi": 0.791
+  },
+  {
+   "name": "Opus 12k + built-in FEC",
+   "packet_ms": 60,
+   "on_air_kbps": 12.0,
+   "loss": 0,
+   "pesq": 3.57,
+   "stoi": 0.975
+  },
+  {
+   "name": "Opus 12k + built-in FEC",
+   "packet_ms": 60,
+   "on_air_kbps": 12.0,
+   "loss": 5,
+   "pesq": 2.88,
+   "stoi": 0.951
+  },
+  {
+   "name": "Opus 12k + built-in FEC",
+   "packet_ms": 60,
+   "on_air_kbps": 12.0,
+   "loss": 10,
+   "pesq": 2.18,
+   "stoi": 0.911
+  },
+  {
+   "name": "Opus 12k + built-in FEC",
+   "packet_ms": 60,
+   "on_air_kbps": 12.0,
+   "loss": 20,
+   "pesq": 1.59,
+   "stoi": 0.848
+  },
+  {
+   "name": "Opus 24k + built-in FEC",
+   "packet_ms": 20,
+   "on_air_kbps": 24.0,
+   "loss": 0,
+   "pesq": 3.49,
+   "stoi": 0.984
+  },
+  {
+   "name": "Opus 24k + built-in FEC",
+   "packet_ms": 20,
+   "on_air_kbps": 24.0,
+   "loss": 5,
+   "pesq": 3.29,
+   "stoi": 0.98
+  },
+  {
+   "name": "Opus 24k + built-in FEC",
+   "packet_ms": 20,
+   "on_air_kbps": 24.0,
+   "loss": 10,
+   "pesq": 3.03,
+   "stoi": 0.972
+  },
+  {
+   "name": "Opus 24k + built-in FEC",
+   "packet_ms": 20,
+   "on_air_kbps": 24.0,
+   "loss": 20,
+   "pesq": 2.47,
+   "stoi": 0.957
+  },
+  {
+   "name": "Opus 6k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 12.0,
+   "loss": 0,
+   "pesq": 2.25,
+   "stoi": 0.917
+  },
+  {
+   "name": "Opus 6k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 12.0,
+   "loss": 5,
+   "pesq": 2.22,
+   "stoi": 0.916
+  },
+  {
+   "name": "Opus 6k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 12.0,
+   "loss": 10,
+   "pesq": 2.22,
+   "stoi": 0.916
+  },
+  {
+   "name": "Opus 6k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 12.0,
+   "loss": 20,
+   "pesq": 2.01,
+   "stoi": 0.896
+  },
+  {
+   "name": "Opus 8k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 16.0,
+   "loss": 0,
+   "pesq": 2.78,
+   "stoi": 0.963
+  },
+  {
+   "name": "Opus 8k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 16.0,
+   "loss": 5,
+   "pesq": 2.74,
+   "stoi": 0.962
+  },
+  {
+   "name": "Opus 8k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 16.0,
+   "loss": 10,
+   "pesq": 2.74,
+   "stoi": 0.962
+  },
+  {
+   "name": "Opus 8k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 16.0,
+   "loss": 20,
+   "pesq": 2.42,
+   "stoi": 0.94
+  },
+  {
+   "name": "Opus 12k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 24.0,
+   "loss": 0,
+   "pesq": 3.57,
+   "stoi": 0.975
+  },
+  {
+   "name": "Opus 12k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 24.0,
+   "loss": 5,
+   "pesq": 3.52,
+   "stoi": 0.974
+  },
+  {
+   "name": "Opus 12k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 24.0,
+   "loss": 10,
+   "pesq": 3.52,
+   "stoi": 0.974
+  },
+  {
+   "name": "Opus 12k sent twice",
+   "packet_ms": 60,
+   "on_air_kbps": 24.0,
+   "loss": 20,
+   "pesq": 3.02,
+   "stoi": 0.954
+  }
+ ]
+}

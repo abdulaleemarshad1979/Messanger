@@ -8,30 +8,45 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
+import com.nervtech.sos.core.AudioIn
+import com.nervtech.sos.core.Crypto
 import com.nervtech.sos.core.Router
+import com.nervtech.sos.voice.Talk
+import java.security.KeyPair
 import java.util.UUID
 
 /** One live two-way call: ring, accept, audio, hang up. Everything here runs on the main thread. */
 @SuppressLint("StaticFieldLeak") // holds nothing beyond the current call
 object Call {
-    enum class State { IDLE, CALLING, RINGING, ACTIVE }
+    enum class State { IDLE, CALLING, RINGING, ACTIVE, PTT }
+
+    /** The other end of a call that goes on with recorded clips. */
+    class Peer(val device: String, val callId: String, val key: ByteArray)
 
     val state = mutableStateOf(State.IDLE)
     val peerName = mutableStateOf("")
     val info = mutableStateOf("") // live counters in a call, otherwise why the last call ended
+    val code = mutableStateOf("") // the same on both ends of a call unless someone sits in the middle
+    val live = mutableStateOf(false) // this call was agreed as hold-to-talk on the binary protocol
+    val talking = mutableStateOf(false) // and I hold the floor
 
     private val main = Handler(Looper.getMainLooper())
     private var id = ""
     private var peer = ""
     private var audio: CallAudio? = null
+    private var talk: Talk? = null // one per call, never made again: its packet counter starts at 0
+    private var unsent = 0 // live voice packets that could not go
+    private var theirVoice = 0 // the protocol version the caller offered
     private var ringtone: Ringtone? = null
     private var since = 0L
     private var lastHeard = 0L
     private var sent = 0
-    private var got = 0
-    private var late = 0
-    private var lastSeq = -1
+    private var heard: AudioIn? = null
     private var seeking = false // this phone rang "any admin"
+    private var myKeys: KeyPair? = null // fresh for each call
+    private var theirKey = ""
+    private var keys: Crypto.CallKeys? = null
+    private val clipKeys = HashMap<String, ByteArray>() // callId to key: a re-sent clip may arrive after the call
 
     /** [target] is a device id, or [Router.ANY_ADMIN]. */
     fun start(target: String) {
@@ -42,14 +57,20 @@ object Call {
         peerName.value = if (target == Router.ANY_ADMIN) "admin" else target
         enter(State.CALLING)
         info.value = ""
-        Mesh.sendSignal(Router.RING, peer, id)
+        val mine = Crypto.newKeyPair().also { myKeys = it }
+        Mesh.sendSignal(Router.RING, peer, id, publicKey = Crypto.encode(mine.public), voice = myVoice)
         Mesh.log("Calling ${peerName.value}")
     }
 
     fun accept() {
         if (state.value != State.RINGING) return
         stopRinging()
-        Mesh.sendSignal(Router.ACCEPT, peer, id)
+        val mine = Crypto.newKeyPair()
+        keys = Crypto.callKeys(mine, theirKey, id) ?: return end(CANNOT_ENCRYPT)
+        // The callee decides for both, and the accept says which.
+        live.value = theirVoice >= VOICE && myVoice == VOICE && Mesh.isDirect(peer)
+        Mesh.log("Voice mode: theirs=$theirVoice mine=$myVoice direct=${Mesh.isDirect(peer)} hold-to-talk=${live.value}")
+        Mesh.sendSignal(Router.ACCEPT, peer, id, publicKey = Crypto.encode(mine.public), voice = if (live.value) VOICE else 0)
         connect()
     }
 
@@ -68,8 +89,13 @@ object Call {
     fun onSignal(e: Router.Event.CallSignal) {
         when (e.action) {
             Router.RING -> when {
+                // Not answered with a hang-up, which would also stop the ring on other admins.
+                e.publicKey.isEmpty() -> {
+                    Mesh.log("Call from ${e.sender} not shown: their app is too old to encrypt")
+                    if (state.value == State.IDLE) info.value = "${e.sender} tried to call. $CANNOT_ENCRYPT"
+                }
                 state.value == State.IDLE -> {
-                    id = e.callId; peer = e.from; peerName.value = e.sender
+                    id = e.callId; peer = e.from; peerName.value = e.sender; theirKey = e.publicKey; theirVoice = e.voice
                     seeking = false
                     enter(State.RINGING)
                     info.value = ""
@@ -81,7 +107,9 @@ object Call {
             Router.ACCEPT -> if (e.callId == id && state.value == State.CALLING) {
                 peer = e.from; peerName.value = e.sender // first admin to answer an "any admin" call
                 if (seeking) Mesh.sendSignal(Router.TAKEN, Router.ANY_ADMIN, id, peer) // others stop ringing
-                connect()
+                keys = myKeys?.let { Crypto.callKeys(it, e.publicKey, id) }
+                live.value = e.voice == VOICE && myVoice == VOICE
+                if (keys == null) end(CANNOT_ENCRYPT) else connect()
             }
             Router.END -> if (e.callId == id && state.value != State.IDLE) {
                 when {
@@ -90,6 +118,7 @@ object Call {
                     peer == Router.ANY_ADMIN -> end("Call ended by ${e.sender}")
                 }
             }
+            Router.PTT -> if (e.callId == id && e.from == peer && state.value == State.ACTIVE) pushToTalk()
             // Not end(): a hang-up from here must not reach the caller, who is talking to someone else.
             Router.TAKEN -> if (e.callId == id && state.value != State.IDLE && !seeking && e.chosen != Mesh.deviceId) {
                 finish("Call answered by another admin")
@@ -98,40 +127,137 @@ object Call {
     }
 
     fun onAudio(e: Router.Event.CallAudio) {
-        if (state.value != State.ACTIVE || e.callId != id || e.from != peer) return
+        if (state.value != State.ACTIVE || live.value || e.callId != id || e.from != peer) return
+        val key = keys?.receive ?: return
+        val data = Crypto.unlock(e.data, key, "$id:${e.seq}") ?: return // unencrypted or forged: never played
+        val prev = Crypto.unlock(e.prev, key, "$id:${e.seq - 1}") ?: ByteArray(0)
         lastHeard = now()
-        if (e.seq <= lastSeq) { late++; return }
-        lastSeq = e.seq
-        got++
-        audio?.play(e.data)
+        heard?.accept(e.seq, data, prev)?.forEach { audio?.play(it) }
     }
 
+    /** A binary voice packet from the direct neighbour [from]. */
+    fun onVoice(packet: ByteArray, from: String) {
+        if (state.value == State.ACTIVE && from == peer) talk?.receive(packet)
+    }
+
+    /** The talk button, pressed or let go. */
+    fun talk(on: Boolean) {
+        if (on) talking.value = talk?.press() == true
+        else {
+            talk?.release()
+            talking.value = false
+        }
+    }
+
+    fun clipPeer() = keys?.takeIf { state.value == State.PTT }?.let { Peer(peer, id, it.send) }
+
+    fun clipKey(callId: String) = clipKeys[callId]
+
+    /** A clip went out or came in for [callId]. True if that is the current push-to-talk call. */
+    fun onClip(callId: String, from: String): Boolean {
+        if (callId.isEmpty() || callId != id || from != peer) return false
+        if (state.value == State.ACTIVE) pushToTalk() // the clip overtook the switch signal
+        if (state.value != State.PTT) return false
+        lastHeard = now()
+        return true
+    }
+
+    /** Clips are stored, re-sent and acknowledged, so they survive a link that live audio does not. */
+    private fun pushToTalk() {
+        val summary = counters() // reads the audio about to be dropped
+        stopAudio()
+        Mesh.log("Weak link, switched to push-to-talk ($summary)")
+        enter(State.PTT)
+        lastHeard = now()
+        info.value = "Weak link: live audio stopped. Record a message; it is re-sent until it arrives."
+    }
+
+    private fun stopAudio() {
+        audio?.stop(); audio = null
+        talk?.close(); talk = null
+        talking.value = false
+    }
+
+    private fun counters() = talk?.let { "${it.counters}  not sent $unsent" }
+        ?: "audio packets sent $sent, received ${heard?.got ?: 0}, recovered ${heard?.recovered ?: 0}, late ${heard?.late ?: 0}, skipped ${audio?.dropped ?: 0}${audio?.let { ", ${it.codecs}" } ?: ""}"
+
     private fun connect() {
+        val secret = keys ?: return end(CANNOT_ENCRYPT)
+        clipKeys[id] = secret.receive
+        code.value = secret.code
         enter(State.ACTIVE)
         lastHeard = now()
-        sent = 0; got = 0; late = 0; lastSeq = -1
+        sent = 0; heard = AudioIn(now())
         Recorder.finish()
         val callId = id
         val to = peer
+        if (live.value) return connectTalk(secret, callId, to)
         var seq = 0
+        var prev = ByteArray(0)
         audio = runCatching {
             CallAudio(
                 Mesh.context,
-                { data -> main.post { if (state.value == State.ACTIVE && id == callId) { Mesh.sendAudio(to, callId, seq++, data); sent++ } } },
+                { data ->
+                    main.post {
+                        if (state.value != State.ACTIVE || id != callId) return@post
+                        val locked = Crypto.lock(data, secret.send, "$callId:$seq")
+                        Mesh.sendAudio(to, callId, seq++, locked, prev)
+                        prev = locked // the repeat is the same ciphertext
+                        sent++
+                    }
+                },
                 { error -> main.post { if (id == callId) end("Call ended: $error") } },
             )
         }.onFailure { end("Call ended: ${it.message}") }.getOrNull()
         Mesh.log("In call with ${peerName.value}")
     }
 
+    /** Live push-to-talk: the binary packet, straight to the other phone. Audio and link callbacks come back to main. */
+    private fun connectTalk(secret: Crypto.CallKeys, callId: String, to: String) {
+        unsent = 0
+        fun current() = state.value == State.ACTIVE && id == callId
+        if (!Mesh.isDirect(to)) return stopLive("no direct link")
+        talk = runCatching {
+            Talk(
+                Mesh.context, secret.send, secret.receive,
+                send = { packet ->
+                    main.post {
+                        if (current()) Mesh.sendVoicePacket(to, packet) { why ->
+                            if (current() && unsent++ == 0) Mesh.log("Voice packet not sent: $why")
+                        }
+                    }
+                },
+                log = { line -> main.post { Mesh.log(line) } },
+                onError = { error -> main.post { if (current()) stopLive(error) } },
+                onFloorLost = { talking.value = false }, // already on main: that is where packets arrive
+            )
+        }.getOrElse { return stopLive("${it.message}") }
+        Mesh.log("In call with ${peerName.value} (hold to talk)")
+    }
+
+    /** Live push-to-talk cannot go on: recorded clips take over on both ends, for the rest of the call. */
+    private fun stopLive(why: String) {
+        Mesh.log("Live voice stopped: $why")
+        Mesh.sendSignal(Router.PTT, peer, id)
+        pushToTalk()
+    }
+
     private fun finish(reason: String) {
         stopRinging()
-        audio?.stop(); audio = null
+        val summary = if (heard != null) "$reason (${counters()})" else reason
+        stopAudio()
         main.removeCallbacks(watch)
         state.value = State.IDLE
         info.value = reason
-        Mesh.log(if (sent + got > 0) "$reason (audio packets sent $sent, received $got, late $late)" else reason)
-        sent = 0; got = 0
+        Mesh.log(summary)
+        heard = null
+        keys = null; myKeys = null; theirKey = ""; code.value = ""
+        live.value = false; theirVoice = 0
+        // A clip being recorded for this call has nobody to go to any more.
+        if (Recorder.cancel(id)) {
+            Mesh.status.value = "Voice message NOT sent - the call ended"
+            Mesh.playNext()
+        }
     }
 
     private fun enter(s: State) {
@@ -147,11 +273,20 @@ object Call {
                 State.IDLE -> return
                 State.CALLING -> if (now() - since > Router.CALL_TTL_MS) return end("No answer")
                 State.RINGING -> if (now() - since > Router.CALL_TTL_MS) return end("Missed call from ${peerName.value}")
-                State.ACTIVE -> {
-                    if (now() - lastHeard > SILENT_LINK_MS) return end("Call ended: connection lost")
+                State.ACTIVE -> if (live.value) {
+                    // Nobody talking is normal here, so the silence and weak-link rules below do not apply.
+                    if (!Mesh.isDirect(peer)) return stopLive("direct link lost")
+                    info.value = counters().replaceFirstChar(Char::uppercase)
+                } else {
+                    if (now() - lastHeard > SILENT_LINK_MS || heard?.weak(now(), audio?.dropped ?: 0) == true) {
+                        Mesh.sendSignal(Router.PTT, peer, id)
+                        return pushToTalk()
+                    }
                     if (now() - lastHeard > REROUTE_MS) Mesh.dropRoute(peer)
-                    info.value = "Audio packets sent $sent, received $got, late ${late}, skipped ${audio?.dropped ?: 0}"
+                    info.value = counters().replaceFirstChar(Char::uppercase)
                 }
+                // The other end may be gone for good, and a phone in a call passes new rings on.
+                State.PTT -> if (now() - lastHeard > PTT_IDLE_MS) return end("Call ended: no message for 2 minutes")
             }
             main.postDelayed(this, 1000)
         }
@@ -172,6 +307,10 @@ object Call {
     }
 
     private fun now() = System.currentTimeMillis()
+    private const val VOICE = 1 // binary live voice protocol version
+    private val myVoice = if (Build.VERSION.SDK_INT >= 29) VOICE else 0 // Android has an Opus encoder from 10
+    private const val CANNOT_ENCRYPT = "Their app cannot encrypt, so there is no voice call. Ask them to update."
     private const val SILENT_LINK_MS = 8_000L
     private const val REROUTE_MS = 2_500L
+    private const val PTT_IDLE_MS = 2 * 60_000L
 }

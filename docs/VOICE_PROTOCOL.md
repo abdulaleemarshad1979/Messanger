@@ -1,6 +1,13 @@
 # Live voice between phones: limits, protocol, test gates
 
-Draft of 23 Dec 2026. **No link in this document has had its bandwidth or latency measured yet.** No phone or radio board was connected.
+Draft of 23 Dec 2026. **First two-phone measurement: 24 Dec 2026, close range only (section 6).** Range and sound quality are unmeasured.
+
+Requirements set by the owner:
+
+- **No internet and no shared Wi-Fi.** Voice travels the way Nerv SOS already works: phone to phone, then relayed.
+- **Audio never travels unencrypted.** There is no fallback that does.
+- **Order of work:** push-to-talk between two phones, then relay-to-relay voice, then full duplex.
+- If a radio cannot carry voice, change the transport hardware. A different protocol does not create bandwidth.
 
 Baseline: the uncommitted code in the main checkout (packet v5, Opus calls, ESP32 relay), not the initial commit.
 
@@ -21,20 +28,18 @@ Phones already make live calls. The new work is a lighter packet, a jitter buffe
 | Weak link | Switches to recorded clips (called "push-to-talk" in the app) |
 | Encryption | None |
 
+**Since this table was written**, app 0.14 encrypts that path end to end: AES-256-GCM with a fresh ECDH key per call for live audio and in-call clips, and a voice message to an admin is encrypted to the key that admin sends in its beacons. There is no unencrypted fallback. App 0.15 adds the binary packet and jitter buffer below as hold-to-talk between two directly connected phones (first two-phone runs in section 6). Not yet in it: pairing and PING.
+
 ## 2. Link limits
 
 | Link | Largest packet | Rate and latency | Live voice |
 |---|---|---|---|
-| UDP on Wi-Fi or hotspot | 1472 B without fragmenting (computed) | Rate far above need. Latency **unmeasured** | Best candidate |
-| Nearby Connections BYTES | 1,047,552 B (doc) | **Unmeasured.** `NON_DISRUPTIVE` keeps it on Bluetooth (code comment). Reliable and ordered, so it stalls and then bursts | Candidate, must test |
+| Nearby Connections BYTES, direct | 1,047,552 B (doc) | **Unmeasured.** `NON_DISRUPTIVE` keeps it on Bluetooth (code comment). Reliable and ordered, so it stalls and then bursts | The one to test first |
 | BLE advert, phone to relay | 31 B legacy, about 240 B extended (code docs) | 100 ms interval: at most 19 kbit/s if every advert is heard (computed). No connection, no delivery guarantee | No |
-| FSK 100 kbit/s, relay to relay | 255 B, 222 B payload, 21.2 ms on air (code) | Half duplex, shared by all relays, duty limit 1, 2.8 or 10 % (which one applies is open) | No |
+| FSK 100 kbit/s, relay to relay | 255 B, 222 B payload, 21.2 ms on air (code) | Half duplex, shared by all relays, duty limit 1, 2.8 or 10 % (which one applies is open) | Not as built |
 | LoRa | The driver is FSK only | | No |
 
-Two Wi-Fi traps to test, not assume:
-
-- **Broadcast is slow to arrive.** An access point holds broadcast frames while any client is in power save. Send voice by unicast.
-- **The low-latency lock may never switch on.** It needs the app in front, the screen on, and, per [AOSP](https://source.android.com/docs/core/connect/wifi-low-latency), a Wi-Fi with internet access. Our offline hotspot has none. The probe runs with and without the lock and saves `dumpsys wifi`.
+Shared Wi-Fi and hotspot paths are out of scope: phones on one network can already use an ordinary call app. So is Android's low-latency Wi-Fi lock, which needs a Wi-Fi with internet access ([AOSP](https://source.android.com/docs/core/connect/wifi-low-latency)).
 
 ### Why the relay does not carry live voice as built (computed, never run on a board)
 
@@ -44,15 +49,15 @@ Two Wi-Fi traps to test, not assume:
 - Opus 6 kbit/s needs 7 % airtime, and today's doubled 12 kbit/s needs 29 %.
 - What blocks it today: no streaming frame type, an advert-only phone link, one shared half-duplex channel that SOS and text also need, and an undecided duty limit. `relay/README.md` says the firmware has never run on a board.
 
-So plan relays for **voice notes** only (store and forward). The firmware core moves clips up to 8 KB. The phone-to-relay Bluetooth protocol does not send them yet.
+Relay-to-relay voice is the second thing to test, after phone to phone. It needs at least one of: a codec well under 6 kbit/s (none is in the app), a confirmed 10 % duty limit, or different radio hardware. Until it passes, relays carry **voice notes** only (store and forward), encrypted. The firmware core moves clips up to 8 KB. The phone-to-relay Bluetooth protocol does not send them yet.
 
 ## 3. Protocol
 
 ### Codec
 
-Keep Opus 16 kHz, 12 kbit/s, 20 ms frames, with the AMR-NB fallback. Put 3 frames (60 ms) in a packet. Use 8 frames if the probe shows Nearby cannot keep up with 60 ms.
+Keep Opus 16 kHz, 12 kbit/s, 20 ms frames, with the AMR-NB fallback (live push-to-talk is Opus only: below Android 10 the 0.14 call is used). Use constant bit rate, so packet lengths do not hint at what is said. Put 3 frames (60 ms) in a packet. Use 8 frames if the probe shows Nearby cannot keep up with 60 ms.
 
-Keep sending each packet's audio twice. In `sim/voice_loss.py`, 12 kbit/s sent twice scored PESQ 3.52 at 10 % loss against 3.03 for 24 kbit/s with Opus FEC. It repairs a single lost packet, not a run.
+Keep sending each packet's audio twice. In `sim/voice_loss.py`, 12 kbit/s sent twice scored PESQ 3.52 at 10 % loss against 3.03 for 24 kbit/s with Opus FEC. It repairs a single lost packet, not a run. Nearby BYTES is reliable and ordered, so on a direct link the repeat may repair nothing: if the probe shows no loss, drop it and save 93 B per packet.
 
 ### Packet
 
@@ -68,17 +73,19 @@ Binary, little endian. First byte `0xA1` cannot be mistaken for JSON (`{`).
 | 11–14 | Media time of the first frame, in 20 ms units (gaps between talk bursts show here) |
 | 15 | Codec (bits 0–2) and frame count n (bits 3–6) |
 | 16… | n frames as `[length][bytes]`, then the previous packet's frames the same way (encrypted) |
-| last 12 | AES-GCM tag |
+| last 16 | AES-GCM tag |
 
-The code is `probe/src/main/java/com/nervtech/probe/VoicePacket.kt`.
+The code is `app/src/main/java/com/nervtech/sos/voice/`, which the probe compiles too.
 
-At 60 ms: 16 header + 93 + 93 repeated + 12 tag = **214 B, 29 kbit/s** (computed). This **assumes** 30 B Opus frames and that each phone accepts 3 × 20 ms packets; `AudioDeviceTest` checks the frame sizes and has no recorded run.
+At 60 ms: 16 header + 93 + 93 repeated + 16 tag = **218 B, 29 kbit/s** (computed, 30 B per Opus frame as measured). This **assumes** each phone accepts 3 × 20 ms packets.
 
 ### Encryption
 
-- AES-128-GCM with a 96-bit tag. Every byte except the hop limit is authenticated.
-- Each call does a fresh ECDH P-256 exchange in RING and ACCEPT (`Crypto.kt` already has ECDH and HKDF), with one key per direction.
+- **No key, no audio.** Nothing is sent until the key exchange has finished.
+- AES-256-GCM with a 128-bit tag, end to end. Every byte except the hop limit is authenticated. Phones that forward a packet cannot read it.
+- Each call does a fresh ECDH P-256 exchange in RING and ACCEPT (`Crypto.kt` already has ECDH and HKDF), with one key per direction, so a key stolen later does not open old calls.
 - Nonce = stream id, packet type, sequence. The type is in the nonce because each type counts its own sequence; without it, PING and AUDIO number 5 would reuse a nonce.
+- Still visible to anyone listening: the header, and when and how often packets are sent.
 - The key inside the APK does not prove who is calling: anyone holding the APK can sit in the middle of the exchange. Pairing closes that for people who know each other.
 
 ### Pairing
@@ -90,15 +97,13 @@ At 60 ms: 16 header + 93 + 93 repeated + 12 tag = **214 B, 29 kbit/s** (computed
 
 ### What the screen says
 
-A call may fall back, but never silently. The label stays up for as long as it applies, and the call connects without a prompt.
-
-| State | When | Label |
+| State | When | Screen |
 |---|---|---|
-| Verified | Encrypted, and the peer's paired key signed the exchange | the contact's name |
-| Unverified | Encrypted, peer not paired | "Unverified" |
-| Not private | Audio goes unencrypted: old app version, recorded clips, or multi-hop on the current path | "Not private" |
+| Verified | The peer's paired key signed the exchange | the contact's name |
+| Unverified | Peer not paired | "Unverified" |
+| No voice | No key exchange (old app version), or a paired contact with a different or missing key or signature | why, and what to do: update, or pair again |
 
-A paired contact who arrives with a different key, no signature or no ECDH key gets a warning that says so, on top of the label. Someone removing those fields from RING looks the same as an old app. A packet that fails to decrypt is dropped; it never causes a fallback.
+There is no unencrypted state. A packet that fails to decrypt is dropped.
 
 ### Sequencing and buffering
 
@@ -113,48 +118,50 @@ A paired contact who arrives with a different key, no signature or no ECDH key g
 
 1. Take the missing frames from the next packet's repeat.
 2. Otherwise repeat the last decoded audio, fading to silence over 60 ms. MediaCodec has no call to request Opus concealment.
-3. More than 10 % unheard in two 5 s windows, or 8 s of silence: fall back to recorded clips, as today. Clips are not encrypted yet, so this shows "Not private".
+3. More than 10 % unheard in two 5 s windows, or 8 s of silence: fall back to recorded clips, encrypted with the call key. A clip that cannot be encrypted is not sent.
+
+Live push-to-talk in 0.15 does not apply rule 3, where silence is normal. It switches to clips when the direct connection is gone (checked every second), or the microphone or speaker fails, and stays there until the call ends.
 
 ### Connection
 
-- Signalling stays in the existing `CALL` packets, which are re-sent until they arrive. RING and ACCEPT gain: protocol version, ECDH public key, long-term public key and signature, codec, UDP address and port. A peer without them gets the old JSON audio, shown as "Not private".
-- After ACCEPT, send PING by UDP unicast. PONG within 500 ms means use UDP, otherwise use Nearby.
-- PING every second while nobody talks: keepalive and on-screen round-trip time.
-- Nothing for 3 s: try the other path with the same keys and sequence.
-- Relaying through phones: a relay learns stream id → link from the `CALL` packets passing through it, forwards by stream id, lowers the hop limit and drops duplicates. Build this after direct calls pass; until then multi-hop keeps the current path.
+- Signalling stays in the existing `CALL` packets, which are re-sent until they arrive. RING and ACCEPT carry an ECDH public key and, since 0.15, a voice protocol version; the callee chooses and ACCEPT says which. A peer without a key gets no voice call. A peer without the version, not directly connected, or below Android 10 gets the 0.14 call. Long-term key, signature and codec come with pairing.
+- Audio goes over the Nearby connection the app already holds. No network, address or port is involved.
+- PING every second while nobody talks: keepalive and on-screen round-trip time. Nothing for 3 s: reconnect and keep the same keys and sequence. **Not built**: a dropped connection ends live talk (see Loss), and one `Talk` serves one call, so a sequence number never restarts under a key.
+- Relaying through phones: a relay learns stream id → link from the `CALL` packets passing through it, forwards by stream id, lowers the hop limit and drops duplicates. Until this is built there is no multi-hop live voice.
 
 ## 4. Push-to-talk first
 
 This is live half duplex: the listener hears you while you hold the button. It is not today's recorded clip.
 
 - Hold: microphone on, first packet flagged START. Release: last packet flagged END. 500 ms without packets also ends the burst.
-- Both press at once: the lower stream id keeps the floor, the other phone beeps and stops.
+- While the other side talks (a packet without END in the last 500 ms, or their audio still queued), a press is refused with a tone.
+- Both press at once: the lower stream id keeps the floor, the other phone beeps and stops. Only a packet newer than any heard, and not an END, can take the floor. Audio arriving while you talk is dropped.
 - The microphone and speaker are never on together, so there is no echo to cancel, and a 300 ms buffer rides out Bluetooth bursts.
 
 ### Try it
 
-The probe app has this as a test build (`Talk.kt`, the packet and the jitter buffer above). It compiles and the packet and buffer have unit tests. **It has never run between two phones.**
+The probe app has this as a test build: the app's `Talk.kt`, packet, jitter buffer and floor rule, with its own key exchange (`Session.kt`). It compiles and has unit tests. **It has never run between two phones.**
 
 On one phone (vivo I2302, Android 16), `--es role loop` sends the microphone through encode, encryption, jitter buffer and decode back to the same phone, with no radio:
 
 | Measured | Result |
 |---|---|
 | Lost or concealed packets | none |
-| Opus frame size at 12 kbit/s | 7–48 B (the 30 B above is a fair middle) |
-| Press to first packet | 354–377 ms when the encoder and microphone were opened on each press; 251–271 ms reusing them |
-| Press to first decoded audio | 547–572 ms (includes the 300 ms jitter target) |
+| Opus frame at 12 kbit/s, constant bit rate | 30 B every time |
+| Press to first packet | 354–377 ms when the encoder and microphone were opened on each press; 217–303 ms reusing them (four runs) |
+| Press to first decoded audio | 547–648 ms (includes the 300 ms jitter target) |
 
-Two runs per row, times from the app clock, so speaker and microphone hardware delay is not included. Nobody listened for sound quality.
+Times are from the app clock, so speaker and microphone hardware delay is not included. Nobody listened for sound quality. Nearby advertising and discovery both start on this phone; nothing has connected.
 
 ```bash
 probe/run.sh talk <serial-a> <serial-b>
 ```
 
-Add `nearby` as a fourth word to talk without a shared Wi-Fi. It differs from the design in three ways: one fixed test key instead of ECDH and pairing (so no labels either), no PING, and no fallback path.
+Both screens show the same two fingerprints, swapped. If they do not match, someone is in the middle. It differs from the design in three ways: no pairing, no PING, and no fallback path.
 
 ## 5. Full duplex
 
-**Assessment: plausible on direct Wi-Fi, unknown on Bluetooth, not available through the radio relays as built.** Old AMR builds did carry two-way audio between real phones, but the logs record no latency, link type or sound quality, so that proves nothing about quality.
+**Assessment: unknown on the direct radio link, not available through the radio relays as built.** It comes after push-to-talk and relay-to-relay voice. Old AMR builds did carry two-way audio between real phones, but the logs record no latency, link type or sound quality, so that proves nothing about quality.
 
 | Gate (measure on each phone pair and link) | Push-to-talk | Full duplex |
 |---|---|---|
@@ -164,9 +171,24 @@ Add `nearby` as a fourth word to talk without a shared Wi-Fi. It differs from th
 | Mouth to ear, p95 | ≤ 1 s | ≤ 400 ms (ITU-T G.114 upper bound) |
 | Echo on speakerphone | not needed | no audible echo |
 
-These gates are proposals. Tune them after listening.
+These gates are proposals. Tune them after listening. Relay-to-relay voice uses the push-to-talk column.
 
 The probe measures the link only. For mouth to ear, record both phones with a laptop microphone, clap next to the sender, and read the time between the clap and its playback. Also run `AudioDeviceTest` on each phone to confirm the Opus encoder works there. I found no record of it having run.
+
+## Simulated (23 Dec 2026)
+
+`probe/src/test/java/com/nervtech/probe/LinkSimTest.kt` runs the real packet, encryption and jitter buffer on a virtual clock. Link delays, loss and stalls are **assumptions**; no radio, codec or audio hardware.
+
+| Link | Result against the push-to-talk gates |
+|---|---|
+| 1-3 hops, up to 10 % total random loss | pass |
+| 3 hops, 10 % loss each | pass, 7.4 % unheard |
+| Reordering 0-250 ms, 5 % duplicates | pass |
+| Nothing lost, 500 ms stall every 5 s | pass, 0 % unheard (4.1 % before the jitter buffer held position during a stall) |
+| Nothing lost, 1 s or 2 s stall every 5 s | fail: 10 % and 32 % unheard, audio beyond the 1 s cap is skipped |
+| 5 % or 10 % loss in runs of about 3 packets | fail: the simulated link loses up to 1.32 s in a row and the repeat brings back one packet of it |
+
+Multi-hop rows test the buffer only: live voice is not forwarded yet.
 
 ## 6. Measure first
 
@@ -178,34 +200,44 @@ adb devices
 probe/run.sh <echo-serial> <ping-serial>
 ```
 
-The probe (`probe/`, its own app, leaves Nerv SOS installed) echoes 214 B / 60 ms and 934 B / 160 ms traffic over UDP unicast and broadcast (with and without the lock) and over Nearby. In the broadcast runs only the outbound leg is broadcast; the echo returns by unicast. It has been built and its statistics unit-tested, **never run on a phone**.
+The probe (`probe/`, its own app, leaves Nerv SOS installed) echoes 218 B / 60 ms and 934 B / 160 ms traffic over Nearby. It has been built and its statistics unit-tested; **no run has connected two phones**.
 
-Repeat at 1 m, at 20 m with a wall, and at the edge of range. For the far ones, start with the cable in, then walk:
+Repeat at 1 m, at 20 m with a wall, and at the edge of range. For the far ones, connect close, then walk:
 
 ```bash
-WALK=60 LINKS=udp LOCK=false probe/run.sh <echo-serial> <ping-serial>
+WALK=60 probe/run.sh <echo-serial> <ping-serial>
 ```
 
 ```bash
 probe/run.sh collect <ping-serial>
 ```
 
-Record "Lock active" as yes, no or **unknown**: the `dumpsys` text differs between phone makers, and no match proves nothing. Run `CONN=balanced LINKS=nearby` to compare Nearby's faster radios.
+Run `CONN=balanced` to compare Nearby's faster radios, which it sets up between the two phones itself.
 
-| Phones | Link | Lock held / active | RTT p50 / p95 ms | Loss % | Longest gap ms |
+Measured 24 Dec 2026, vivo I2302 (Android 16) pinging POCO 22111317PI (Android 14), phones close together, 30 s per profile:
+
+| Path Nearby used | Nearby setting | Profile | RTT p50 / p95 ms | Loss % | Longest gap ms |
 |---|---|---|---|---|---|
-| | UDP unicast | off | | | |
-| | UDP unicast | on | | | |
-| | UDP broadcast | off | | | |
-| | Nearby | n/a | | | |
+| Bluetooth, vivo Wi-Fi off | non-disruptive (the app's) | 218 B / 60 ms | 73 / 131 | 0 (500/500) | 231 |
+| Bluetooth, vivo Wi-Fi off | non-disruptive | 934 B / 160 ms | 104 / 159 | 0 (187/187) | 277 |
+| Shared Wi-Fi (not our case) | non-disruptive | 218 B / 60 ms | 35 / 51 | 0 (500/500) | 281 |
+| | balanced | | | | |
+
+One earlier run disconnected about 12 s in (203 of 500 back); it did not recur in the two runs after it. Its radio was not checked.
+
+Push-to-talk in the probe over Bluetooth: vivo to POCO 278/278 packets, POCO to vivo 195/195, none concealed; a hands-off 6 s hold sent 100 and stopped on release. The receiver's buffer held 0.6-0.8 s during the first burst of the session and 0.2-0.4 s in the next one. Nobody has reported how it sounded.
+
+Nerv SOS 0.15 call, same two phones, 24 Dec: both chose hold-to-talk and showed the same code. One phone sent 265 packets and the other 401; every one arrived, none concealed, late or skipped. **Nearby carried it over the shared Wi-Fi (`WIFI_LAN`), so this checks the app, not the radio.** The call ended when the app left the screen, as calls did before. 
+
+App call over Bluetooth, same day (Nearby on `ENCRYPTED_BLUETOOTH`, vivo on no Wi-Fi network, phones close together): hold-to-talk on both; a 6 s hold each way delivered 101 of 101 and 98 of 98 packets, none concealed, late or skipped. The owner listened and reported the voice as clear. Delay and range are still unmeasured.
 
 ## 7. Build order
 
-1. Probe numbers on the real phones, then try the probe push-to-talk.
-2. Move the packet and jitter buffer into the app, with ECDH and the "Unverified" and "Not private" labels, as live push-to-talk on direct Wi-Fi.
+1. Probe numbers on two phones, then the probe push-to-talk.
+2. Move the packet and jitter buffer into the app, with ECDH and the "Unverified" state, as live push-to-talk over Nearby.
 3. Pairing and the "Verified" state.
-4. The same over Nearby, if it passes its gates.
-5. Full duplex, if the gates pass.
-6. Forwarding through relay phones.
+4. Forwarding through relay phones.
+5. Relay-to-relay voice on the radio boards.
+6. Full duplex, only after that, if its gates pass.
 
 Reuse `CallAudio`, `AudioFrames`, the `CALL` signalling in `Router` and `Crypto`. `AudioIn`'s weak-link rule moves into the jitter buffer.

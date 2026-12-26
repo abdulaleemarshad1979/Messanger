@@ -19,6 +19,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // The voice code under test is the app's own, not a copy.
+    sourceSets["main"].java.srcDir("../app/src/main/java/com/nervtech/sos/voice")
 }
 
 dependencies {

@@ -11,8 +11,9 @@ android {
         applicationId = "com.nervtech.sos"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8-mesh"
+        versionCode = 16
+        versionName = "0.15"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -31,4 +32,6 @@ dependencies {
     implementation("androidx.fragment:fragment:1.8.5") // play-services pulls an old one that breaks ActivityResult
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303") // real org.json on the JVM; android.jar only has stubs
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.1.5")
 }
