@@ -28,12 +28,9 @@ The byte layout of a frame is defined in `relay/core/packet.h`; the app must mat
 - **Ids**: TEXT id = first 8 bytes of the packet UUID, so the copy that came through nearby phones is recognised.
   The id of a 20-byte SOS = bytes 8 to 15 of the full HMAC of its first 14 bytes, so the phone can recognise the admin's ACK.
 - **TEXT payload**: name length(1) name(UTF-8, up to 16) text(UTF-8). Frame up to 240 bytes, so the text gets what is left.
-  A text to or from an admin is that payload encrypted (`Crypto.lockFor`, aad `relay:<id>`), 120 bytes longer. Its first
-  byte is above 16. One that no longer fits is not sent over relays.
 - **Receiver**: `0xFFFFFFFF` = any admin, otherwise the phone id (the 6 hex digits of the device id).
 
 ## Privacy
 
-Texts to and from admins are encrypted end to end. The SOS advert is not encrypted and carries no position (the app
-leaves the flag unset). Texts between users are not encrypted. Tags use one shared key, so anyone holding the APK can
-forge a message: give each device its own key before public use.
+Messages carry a tag but are **not encrypted**: anyone holding the app's shared key can read and forge them.
+Give each device its own key before public use.

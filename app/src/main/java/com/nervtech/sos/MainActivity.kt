@@ -236,11 +236,11 @@ private fun Messages(defaultTo: String) {
             text, { text = RelayWire.fit(it, max) }, label = { Text("Short message") }, modifier = Modifier.fillMaxWidth(),
             supportingText = { Text("${text.toByteArray().size}/$max bytes") },
         )
-        Button({ target?.let { if (Mesh.sendText(it, text)) text = "" } }, enabled = target != null && text.isNotBlank()) { Text("Send") }
+        Button({ target?.let { Mesh.sendText(it, text); text = "" } }, enabled = target != null && text.isNotBlank()) { Text("Send") }
         if (BleSos.problem.value.isNotEmpty()) Text(BleSos.problem.value)
         Mesh.messages.take(5).forEach { m ->
             val d = m.delivery
-            Text("${Mesh.fmt(m.at)}  ${if (d == null) "From" else "To"} ${m.peer}: ${Mesh.readable(m.text)}" + (d?.let { "  [${it.label}]" } ?: ""))
+            Text("${Mesh.fmt(m.at)}  ${if (d == null) "From" else "To"} ${m.peer}: ${m.text}" + (d?.let { "  [${it.label}]" } ?: ""))
         }
     }
 }
@@ -321,13 +321,13 @@ private fun AdminScreen(onLogout: () -> Unit) {
             items(Mesh.received, key = { it.id }) { r ->
                 Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Column(Modifier.padding(12.dp)) {
-                        Text("${r.sender}: ${Mesh.readable(r.msg)}", fontWeight = FontWeight.Bold)
+                        Text("${r.sender}: ${r.msg}", fontWeight = FontWeight.Bold)
                         Text("Received ${Mesh.fmt(r.receivedAt)} (sent ${Mesh.fmt(r.createdAt)})")
                         Text("App relays: ${r.appHops}  |  path ${r.path}")
                         Text("Last link: ${r.via}")
                         var reply by rememberSaveable(r.id) { mutableStateOf("") }
                         OutlinedTextField(reply, { reply = RelayWire.fit(it, Mesh.maxText()) }, label = { Text("Reply") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedButton({ if (Mesh.sendReply(r.sender, reply)) reply = "" }, enabled = reply.isNotBlank()) { Text("Send reply") }
+                        OutlinedButton({ Mesh.sendReply(r.sender, reply); reply = "" }, enabled = reply.isNotBlank()) { Text("Send reply") }
                         if (Call.state.value == Call.State.IDLE) {
                             OutlinedButton({ withMic { Mesh.silence(); Call.start(r.sender.substringAfterLast('@')) } }) { Text("Call back") }
                         }

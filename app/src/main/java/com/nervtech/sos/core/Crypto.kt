@@ -5,7 +5,6 @@ import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
-import org.json.JSONObject
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
@@ -20,38 +19,12 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * End-to-end encryption of the SOS and of texts to a public key:
- * ECIES = ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM. Relays carry ciphertext they cannot read.
- * Format: "enc1:" + b64(ephemeralPub) + "." + b64(nonce) + "." + b64(ciphertext+tag)
+ * Voice encryption only: ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM. SOS and texts are not encrypted.
  */
 object Crypto {
-    private const val PREFIX = "enc1:"
     private val b64 = Base64.getEncoder()
     private val unb64 = Base64.getDecoder()
     private val rnd = SecureRandom()
-
-    fun isSealed(s: String) = s.startsWith(PREFIX)
-
-    fun seal(plain: String, theirs: PublicKey, aad: String): String {
-        val eph = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
-        val key = derive(eph.private, theirs, aad)
-        val nonce = ByteArray(12).also(rnd::nextBytes)
-        val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
-        c.updateAAD(aad.toByteArray())
-        val ct = c.doFinal(plain.toByteArray())
-        return PREFIX + listOf(eph.public.encoded, nonce, ct).joinToString(".") { b64.encodeToString(it) }
-    }
-
-    /** Returns null on wrong key, tampering or malformed input. */
-    fun open(sealed: String, mine: PrivateKey, aad: String): String? = runCatching {
-        val (pub, nonce, ct) = sealed.removePrefix(PREFIX).split(".").map { unb64.decode(it) }
-        val eph = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pub))
-        val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(derive(mine, eph, aad), "AES"), GCMParameterSpec(128, nonce))
-        c.updateAAD(aad.toByteArray())
-        String(c.doFinal(ct))
-    }.getOrNull()
 
     fun publicKey(b64Der: String): PublicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(unb64.decode(b64Der.trim())))
     fun privateKey(b64Der: String): PrivateKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(unb64.decode(b64Der.trim())))
@@ -121,26 +94,4 @@ object Crypto {
 
     private fun hmac(k: ByteArray, d: ByteArray) =
         Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(k, "HmacSHA256")); doFinal(d) }
-}
-
-/**
- * What a phone sends to an admin, readable only by that admin phone. [key] is where to encrypt the reply.
- * shortcut: anyone holding the shared signing key can still forge one, [key] included; per-device signing keys fix that.
- */
-data class ToAdmin(val msg: String, val loc: String, val key: String) {
-    fun seal(admin: PublicKey, aad: String) =
-        Crypto.seal(JSONObject().put("m", msg).put("l", loc).put("k", key).toString(), admin, aad)
-
-    /** One copy for each admin, so that whichever of them gets it can read it. A bad key is left out. */
-    fun sealFor(admins: List<String>, aad: String) =
-        admins.mapNotNull { k -> runCatching { seal(Crypto.publicKey(k), aad) }.getOrNull() }.joinToString(";")
-
-    companion object {
-        /** The copy made for [mine], or null if there is none. */
-        fun open(sealed: String, mine: PrivateKey, aad: String): ToAdmin? = sealed.split(';').firstNotNullOfOrNull { copy ->
-            Crypto.open(copy, mine, aad)?.let {
-                runCatching { JSONObject(it).run { ToAdmin(getString("m"), getString("l"), getString("k")) } }.getOrNull()
-            }
-        }
-    }
 }

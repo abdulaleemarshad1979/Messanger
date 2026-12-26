@@ -19,7 +19,7 @@ data class Packet(
     val ackFor: String? = null,
     val path: List<String>,    // device ids: origin first, then each app relay
     val mac: String = "",
-    val loc: String = "",      // sealed Loc.encode() of the sender on a voice chunk, or empty
+    val loc: String = "",      // Loc.encode() of the sender, or empty
     val to: String = "",       // routing target: device id, Router.ANY_ADMIN, or empty for beacons
 ) {
     val key get() = "$type:$id"
@@ -59,7 +59,7 @@ data class Packet(
                 expiresAt = o.getLong("expiresAt"),
                 msg = o.getString("msg").take(4000), // fits a sealed 200-char message
                 ackFor = if (o.isNull("ackFor")) null else o.getString("ackFor"),
-                path = List(p.length()) { p.getString(it) }, mac = o.getString("mac"), loc = o.optString("loc").take(400), to = o.optString("to").take(40),
+                path = List(p.length()) { p.getString(it) }, mac = o.getString("mac"), loc = o.optString("loc").take(80), to = o.optString("to").take(40),
             ).takeIf { it.v == VERSION && (it.type in TYPES) }
         }.getOrNull()
 

@@ -24,9 +24,7 @@ object RelayWire {
     private const val ADV_TAG = 6
     private const val PHONE_FRAME = 240 // what a phone sends; relays may send up to 255
     private const val MAX_FRAME = 255
-    const val MAX_NAME = 16
-    /** Most payload a phone's frame holds. An encrypted text starts with a byte above [MAX_NAME]. */
-    const val MAX_PAYLOAD = PHONE_FRAME - HEADER - TAG
+    private const val MAX_NAME = 16
 
     class Frame(
         val type: Int, val attempt: Int, val id: String, val snd: Long, val rcv: Long, val time: Long,
