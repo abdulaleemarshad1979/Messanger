@@ -53,7 +53,7 @@ Limits:
 - Tested on iQOO I2302 (Android 16, 2026-12-03): with Autostart on, background usage allowed and "Allow all the time", the relay started by itself after a reboot. In an earlier reboot without confirming Autostart it had not started before the app was opened (~1.5 min).
 - After a reboot the relay starts only once the phone has been unlocked (Android sends the boot signal then).
 - A logged-in user or admin stays logged in after restart.
-- From 0.16 the SOS message, location and texts to admins are encrypted to the authority key, and admin replies to the user's key. An admin phone reads them only after "Load authority key" (pick `keys/authority_private.b64`, then delete the copy from the phone). Texts between two users are **not** encrypted. The Bluetooth advert for IoT relays carries no position.
+- The SOS message, location and texts to admins are encrypted to the admin phones' own keys, which every phone picks up from the admins' beacons; admin replies are encrypted to the user's key. An SOS pressed before any admin has been heard alarms at once without message or location, which follow when one is heard. Anyone who can log in as an admin receives and can read them. Texts between two users are **not** encrypted. The Bluetooth advert for IoT relays carries no position.
 
 ## Build and install
 

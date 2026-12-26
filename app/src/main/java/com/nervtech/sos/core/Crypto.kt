@@ -20,7 +20,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * End-to-end encryption of the SOS and of texts to the authority (officer) public key:
+ * End-to-end encryption of the SOS and of texts to a public key:
  * ECIES = ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM. Relays carry ciphertext they cannot read.
  * Format: "enc1:" + b64(ephemeralPub) + "." + b64(nonce) + "." + b64(ciphertext+tag)
  */
@@ -30,15 +30,11 @@ object Crypto {
     private val unb64 = Base64.getDecoder()
     private val rnd = SecureRandom()
 
-    /** Its private half (keys/authority_private.b64, never in the APK) is loaded onto admin phones. */
-    const val AUTHORITY_PUBLIC =
-        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXTI3R0bRkp9MOPd+N7cR0CGfjloe9ajWT8rVSaLd4rMg0hZUY+h7HeJVmrXKw+v5Or1IXPSROkFWj4wfzNIDeg=="
-
     fun isSealed(s: String) = s.startsWith(PREFIX)
 
-    fun seal(plain: String, authority: PublicKey, aad: String): String {
+    fun seal(plain: String, theirs: PublicKey, aad: String): String {
         val eph = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
-        val key = derive(eph.private, authority, aad)
+        val key = derive(eph.private, theirs, aad)
         val nonce = ByteArray(12).also(rnd::nextBytes)
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
@@ -48,11 +44,11 @@ object Crypto {
     }
 
     /** Returns null on wrong key, tampering or malformed input. */
-    fun open(sealed: String, authority: PrivateKey, aad: String): String? = runCatching {
+    fun open(sealed: String, mine: PrivateKey, aad: String): String? = runCatching {
         val (pub, nonce, ct) = sealed.removePrefix(PREFIX).split(".").map { unb64.decode(it) }
         val eph = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pub))
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(derive(authority, eph, aad), "AES"), GCMParameterSpec(128, nonce))
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(derive(mine, eph, aad), "AES"), GCMParameterSpec(128, nonce))
         c.updateAAD(aad.toByteArray())
         String(c.doFinal(ct))
     }.getOrNull()
@@ -128,17 +124,23 @@ object Crypto {
 }
 
 /**
- * What a phone sends to the admins, readable only with the authority private key. [key] is where to
- * encrypt the reply.
+ * What a phone sends to an admin, readable only by that admin phone. [key] is where to encrypt the reply.
  * shortcut: anyone holding the shared signing key can still forge one, [key] included; per-device signing keys fix that.
  */
 data class ToAdmin(val msg: String, val loc: String, val key: String) {
-    fun seal(authority: PublicKey, aad: String) =
-        Crypto.seal(JSONObject().put("m", msg).put("l", loc).put("k", key).toString(), authority, aad)
+    fun seal(admin: PublicKey, aad: String) =
+        Crypto.seal(JSONObject().put("m", msg).put("l", loc).put("k", key).toString(), admin, aad)
+
+    /** One copy for each admin, so that whichever of them gets it can read it. A bad key is left out. */
+    fun sealFor(admins: List<String>, aad: String) =
+        admins.mapNotNull { k -> runCatching { seal(Crypto.publicKey(k), aad) }.getOrNull() }.joinToString(";")
 
     companion object {
-        fun open(sealed: String, authority: PrivateKey, aad: String): ToAdmin? = Crypto.open(sealed, authority, aad)?.let {
-            runCatching { JSONObject(it).run { ToAdmin(getString("m"), getString("l"), getString("k")) } }.getOrNull()
+        /** The copy made for [mine], or null if there is none. */
+        fun open(sealed: String, mine: PrivateKey, aad: String): ToAdmin? = sealed.split(';').firstNotNullOfOrNull { copy ->
+            Crypto.open(copy, mine, aad)?.let {
+                runCatching { JSONObject(it).run { ToAdmin(getString("m"), getString("l"), getString("k")) } }.getOrNull()
+            }
         }
     }
 }

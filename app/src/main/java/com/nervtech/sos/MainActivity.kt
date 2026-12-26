@@ -236,7 +236,7 @@ private fun Messages(defaultTo: String) {
             text, { text = RelayWire.fit(it, max) }, label = { Text("Short message") }, modifier = Modifier.fillMaxWidth(),
             supportingText = { Text("${text.toByteArray().size}/$max bytes") },
         )
-        Button({ target?.let { Mesh.sendText(it, text); text = "" } }, enabled = target != null && text.isNotBlank()) { Text("Send") }
+        Button({ target?.let { if (Mesh.sendText(it, text)) text = "" } }, enabled = target != null && text.isNotBlank()) { Text("Send") }
         if (BleSos.problem.value.isNotEmpty()) Text(BleSos.problem.value)
         Mesh.messages.take(5).forEach { m ->
             val d = m.delivery
@@ -297,11 +297,6 @@ private fun ClearButton(label: String, onClear: () -> Unit) {
 private fun AdminScreen(onLogout: () -> Unit) {
     val ctx = LocalContext.current
     val withMic = rememberWithMic()
-    val pickKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) Mesh.loadAuthorityKey(
-            runCatching { ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() } }.getOrDefault(""),
-        )
-    }
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Pinned: alarm and call must stay on screen however far the list is scrolled.
         Header("Admin", onLogout)
@@ -315,12 +310,6 @@ private fun AdminScreen(onLogout: () -> Unit) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Text(if (Mesh.peers.intValue > 0 || Mesh.lanUp.value) "Listening for SOS" else "Listening - no nearby devices yet", fontWeight = FontWeight.Bold) }
             item { Readiness() }
-            if (!Mesh.canRead.value) item {
-                Column {
-                    Text("SOS and messages arrive encrypted. Load the authority key to read them.", fontWeight = FontWeight.Bold, color = Nerv.Danger)
-                    Button({ pickKey.launch(arrayOf("*/*")) }) { Text("Load authority key") }
-                }
-            }
             item { Text(Mesh.status.value, fontWeight = FontWeight.SemiBold) }
             item { Messages("") }
             item {
@@ -338,7 +327,7 @@ private fun AdminScreen(onLogout: () -> Unit) {
                         Text("Last link: ${r.via}")
                         var reply by rememberSaveable(r.id) { mutableStateOf("") }
                         OutlinedTextField(reply, { reply = RelayWire.fit(it, Mesh.maxText()) }, label = { Text("Reply") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedButton({ Mesh.sendReply(r.sender, reply); reply = "" }, enabled = reply.isNotBlank()) { Text("Send reply") }
+                        OutlinedButton({ if (Mesh.sendReply(r.sender, reply)) reply = "" }, enabled = reply.isNotBlank()) { Text("Send reply") }
                         if (Call.state.value == Call.State.IDLE) {
                             OutlinedButton({ withMic { Mesh.silence(); Call.start(r.sender.substringAfterLast('@')) } }) { Text("Call back") }
                         }

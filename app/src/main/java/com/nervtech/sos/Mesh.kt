@@ -36,7 +36,6 @@ import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.security.KeyPair
-import java.security.PrivateKey
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -123,8 +122,6 @@ object Mesh {
         // The session survives reboot and process death, so an admin keeps receiving without opening the app.
         prefs.getString("user", null)?.let { saved -> ACCOUNTS[saved]?.let { user = saved; role = it.second; loggedIn.value = true } }
         blocked = prefs.getStringSet("blocked", emptySet()).orEmpty()
-        authorityKey = runCatching { Crypto.privateKey(authorityKeyFile.readText()) }.getOrNull()
-        canRead.value = authorityKey != null
         prefs.getString("userKeys", "").orEmpty().split(';').filter { '=' in it }
             .forEach { userKeys[it.substringBefore('=')] = it.substringAfter('=') }
         deviceId = prefs.getString("deviceId", null)
@@ -230,7 +227,10 @@ object Mesh {
         }
         val fix = Gps.current()
         val text = msg.ifBlank { "Emergency - need help" }
+        sosKeys.clear()
+        sosFix = null
         val p = sealedSos(r, "$user@$deviceId", text, fix)
+        sosText = text
         mySos = p; mySosAcked = false
         mySosRelayIds.clear()
         // Never hold an SOS back for GPS: send now, follow up when a recent fix arrives.
@@ -240,15 +240,18 @@ object Mesh {
         bleTime = 0
         relayBroadcast(p, p.expiresAt) // relays refuse an SOS older than this
         // The 20-byte advert has no room for a typed message: it follows as a text once a relay has the SOS.
-        if (msg.isNotBlank()) relayText(RelayWire.textId(UUID.randomUUID().toString()), RelayWire.ADMIN, msg.trim(), p.createdAt, Crypto.AUTHORITY_PUBLIC)
+        if (msg.isNotBlank()) r.voiceAdmin()?.let { // never over a relay in the clear
+            relayText(RelayWire.textId(UUID.randomUUID().toString()), RelayWire.ADMIN, msg.trim(), p.createdAt, it.second)
+        }
         val n = nearby?.peers() ?: 0
         status.value = if (n == 0 && !lanUp.value)
             "SOS generated - no nearby devices yet; retrying until acknowledged or expired"
         else "Transmission attempted ($n Nearby peer(s), LAN ${if (lanUp.value) "on" else "off"}) - awaiting acknowledgment"
+        if (sosKeys.isEmpty()) status.value += ". No admin heard yet: message and location follow when one is."
     }
 
     /**
-     * Admins decrypt voice messages with this; its public half goes out in their beacons.
+     * Admins decrypt voice messages, SOS and texts with this; its public half goes out in their beacons.
      * shortcut: trusted on first hearing, so anyone holding the APK can pose as an admin; pairing fixes that.
      */
     private val voiceKeys: KeyPair by lazy {
@@ -260,65 +263,69 @@ object Mesh {
     // shortcut: recordings waiting for an admin's key live in memory and are lost if the app is closed
     private val heldVoices = ArrayList<ByteArray>()
 
-    private val authority by lazy { Crypto.publicKey(Crypto.AUTHORITY_PUBLIC) }
-    private val authorityKeyFile get() = File(app.noBackupFilesDir, "authority.key")
-    private var authorityKey: PrivateKey? = null
-    /** Whether this phone can read the SOS and texts that are sent to admins. */
-    val canRead = mutableStateOf(false)
     private val userKeys = LinkedHashMap<String, String>() // device id -> key an admin encrypts replies to
+    private var sosText = "" // of the active SOS
+    private var sosFix: Loc? = null // its last position: GPS stops when the screen goes, an admin may be heard later
+    private val sosKeys = HashSet<String>() // admin keys the active SOS has been encrypted for
+    private const val MAX_ADMINS = 3 // copies of one SOS: each adds about 500 characters
 
-    /** What the screen shows for something this phone has no key for. */
-    fun readable(s: String) = if (Crypto.isSealed(s)) "Encrypted - authority key needed" else s
+    /** What the screen shows for something that was encrypted for a different phone. */
+    fun readable(s: String) = if (Crypto.isSealed(s)) "Encrypted for another admin" else s
 
-    /** The key must open what this app encrypts, so a wrong file is refused. */
-    fun loadAuthorityKey(text: String) {
-        val key = runCatching { Crypto.privateKey(text) }.getOrNull()
-        if (key == null || Crypto.open(Crypto.seal("ok", authority, "check"), key, "check") != "ok") {
-            status.value = "That file is not the authority private key"
-            return log("Authority key refused")
-        }
-        authorityKeyFile.writeText(text.trim())
-        authorityKey = key
-        canRead.value = true
-        for (i in received.indices) received[i] = unseal(received[i])
-        for (i in messages.indices) messages[i] = messages[i].let { it.copy(text = openText(it.text, it.id, it.peer)) }
-        if (router != null) rewriteHistory() // before the service starts the history is not loaded: writing would erase it
-        status.value = "Authority key loaded"
-        log("Authority key loaded")
-    }
+    /**
+     * The admins to encrypt for: the nearest, then those heard most recently. Their keys come in their beacons.
+     * shortcut: trusted on first hearing, so anyone who logs in as an admin can receive and read; pairing fixes that.
+     */
+    private fun adminKeys(r: Router) =
+        (listOfNotNull(r.voiceAdmin()?.second) + r.adminKeys.values.reversed()).distinct().take(MAX_ADMINS)
 
     private fun learnKey(sender: String, key: String) {
         userKeys[sender.substringAfterLast('@')] = key
         prefs.edit().putString("userKeys", userKeys.entries.joinToString(";") { "${it.key}=${it.value}" }).apply()
     }
 
-    /** Opens what this phone holds the authority key for; the rest stays sealed until the key is loaded. */
+    /** Opens what was encrypted for this phone; the rest stays as it is. */
     private fun unseal(r: Received): Received {
-        val key = authorityKey ?: return r
         var out = r
-        if (Crypto.isSealed(out.msg)) ToAdmin.open(out.msg, key, "sos:${r.id}")?.let {
+        if (Crypto.isSealed(out.msg)) ToAdmin.open(out.msg, voiceKeys.private, "sos:${r.id}")?.let {
             learnKey(r.sender, it.key)
             out = out.copy(msg = it.msg, loc = it.loc)
         }
-        if (Crypto.isSealed(out.loc)) Crypto.open(out.loc, key, "loc:${r.id}")?.let { out = out.copy(loc = it) }
+        if (Crypto.isSealed(out.loc)) Crypto.open(out.loc, voiceKeys.private, "loc:${r.id}")?.let { out = out.copy(loc = it) }
         return out
     }
 
-    /** The text, or [sealed] as it is if this phone has no key for it. Learns the sender's reply key. */
+    /** The text, or [sealed] as it is if it was not encrypted for this phone. Learns the sender's reply key. */
     private fun openText(sealed: String, id: String, sender: String): String {
         if (!Crypto.isSealed(sealed)) return sealed
-        authorityKey?.takeIf { role == Role.ADMIN }?.let { ToAdmin.open(sealed, it, "text:$id") }?.let {
+        if (role == Role.ADMIN) ToAdmin.open(sealed, voiceKeys.private, "text:$id")?.let {
             learnKey(sender, it.key)
             return it.msg
         }
         return Crypto.open(sealed, voiceKeys.private, "text:$id") ?: sealed
     }
 
-    /** Message, position and reply key go encrypted to the authority; none of them travels in the clear. */
+    /**
+     * Message, position and reply key are encrypted for the admins; none of them travels in the clear.
+     * Before any admin has been heard the alarm still goes at once, without them: [sendDetails] follows.
+     */
     private fun sealedSos(r: Router, sender: String, text: String, fix: Loc?): Packet {
         val id = UUID.randomUUID().toString()
-        val body = ToAdmin(text, fix?.encode() ?: "", Crypto.encode(voiceKeys.public))
-        return r.newSos(sender, body.seal(authority, "sos:$id"), now(), id)
+        val keys = adminKeys(r)
+        sosKeys += keys
+        if (fix != null) sosFix = fix
+        val body = ToAdmin(text, fix?.encode() ?: "", Crypto.encode(voiceKeys.public)).sealFor(keys, "sos:$id")
+        return r.newSos(sender, body.ifEmpty { "Emergency - details follow" }, now(), id)
+    }
+
+    /** An admin that the active SOS was not encrypted for has been heard: send the details again, for it too. */
+    private fun sendDetails() {
+        val r = router ?: return
+        val s = mySos ?: return
+        if (now() > s.expiresAt || adminKeys(r).all { it in sosKeys }) return
+        val p = sealedSos(r, s.sender, "Details of SOS sent ${fmt(s.createdAt)}: $sosText", Gps.current() ?: sosFix)
+        log("SOS details ${p.id.take(8)} for SOS ${s.id.take(8)}")
+        originate(p)
     }
 
     /** To the nearest admin, or to the other end of a push-to-talk call. */
@@ -335,7 +342,9 @@ object Mesh {
         val sealed = if (to != null) Crypto.lock(audio, to.key, "voice:$voiceId")
         else Crypto.lockFor(audio, admin!!.second, "voice:$voiceId") ?: return log("Bad admin key, voice message not sent")
         if (sealed.size > Voice.CHUNK_BYTES * Voice.MAX_CHUNKS) return log("Voice clip too big (${audio.size} bytes), not sent")
-        val loc = fix?.let { Crypto.seal(it.encode(), authority, "loc:$voiceId") } ?: ""
+        val locKey = if (to == null) admin!!.second else r.adminKeys[to.device] // a user in a call gets no position
+        val loc = if (fix == null || locKey == null) ""
+        else runCatching { Crypto.seal(fix.encode(), Crypto.publicKey(locKey), "loc:$voiceId") }.getOrDefault("")
         val chunks = r.newVoice(
             "$user@$deviceId", sealed, now(), voiceId, loc, to?.device ?: admin!!.first, to?.callId ?: "",
         )
@@ -425,30 +434,32 @@ object Mesh {
     fun maxText() = RelayWire.maxText(user)
 
     /** Admin's text answer to the sender of an SOS or voice message. */
-    fun sendReply(sender: String, text: String) = sendText(sender.substringAfterLast('@'), text, sender)
+    fun sendReply(sender: String, text: String): Boolean = sendText(sender.substringAfterLast('@'), text, sender)
 
     /** A short text to [to] (a device id or Router.ANY_ADMIN), through nearby phones and through IoT relays. */
-    fun sendText(to: String, text: String, peer: String = if (to == Router.ANY_ADMIN) "Admin" else to) {
-        val r = router ?: return
+    fun sendText(to: String, text: String, peer: String = if (to == Router.ANY_ADMIN) "Admin" else to): Boolean {
+        val r = router ?: return false
         val body = RelayWire.fit(text.trim(), maxText())
-        if (body.isEmpty()) return
-        val rcv = runCatching { RelayWire.phone(to) }.getOrNull() ?: return log("Bad device id $to, message not sent")
-        // Texts to admins go to the authority key, an admin's to the user's own. Neither is ever sent in the clear.
+        if (body.isEmpty()) return false
+        val rcv = runCatching { RelayWire.phone(to) }.getOrNull()
+            ?: return false.also { log("Bad device id $to, message not sent") }
+        // Texts to admins are encrypted for admins, an admin's to the user's own key. Neither is ever sent in the clear.
         val toAdmin = to == Router.ANY_ADMIN || to in r.adminKeys
-        val theirs = if (toAdmin) Crypto.AUTHORITY_PUBLIC else userKeys[to]
-        if (theirs == null && role == Role.ADMIN) {
-            status.value = "Not sent: no key to encrypt for $peer yet. It arrives with their SOS or message."
-            return log("Text to $peer not sent, no key")
+        val keys = if (to == Router.ANY_ADMIN) adminKeys(r) else listOfNotNull(r.adminKeys[to] ?: userKeys[to])
+        if (keys.isEmpty() && (toAdmin || role == Role.ADMIN)) {
+            status.value = if (toAdmin) "Not sent: no admin heard yet to encrypt it for. Try again when one is near."
+            else "Not sent: no key to encrypt for $peer yet. It arrives with their SOS or message."
+            return false.also { log("Text to $peer not sent, no key") }
         }
-        val theirKey = theirs?.let { runCatching { Crypto.publicKey(it) }.getOrNull() ?: return log("Bad key for $peer, message not sent") }
         val uuid = UUID.randomUUID().toString()
         val id = RelayWire.textId(uuid)
         // shortcut: a text from one user to another has no key exchange yet and goes unencrypted
         val sealed = when {
-            theirKey == null -> body
-            toAdmin -> ToAdmin(body, "", Crypto.encode(voiceKeys.public)).seal(theirKey, "text:$id")
-            else -> Crypto.seal(body, theirKey, "text:$id")
+            keys.isEmpty() -> body
+            toAdmin -> ToAdmin(body, "", Crypto.encode(voiceKeys.public)).sealFor(keys, "text:$id")
+            else -> runCatching { Crypto.seal(body, Crypto.publicKey(keys[0]), "text:$id") }.getOrDefault("")
         }
+        if (sealed.isEmpty()) return false.also { log("Bad key for $peer, message not sent") }
         val p = r.newReply(myName, to, sealed, now(), uuid)
         myTexts[id] = p
         messages.add(0, Message(id, peer, body, now(), Delivery.SENDING))
@@ -456,7 +467,8 @@ object Mesh {
         status.value = "Message to $peer sent - awaiting acknowledgment"
         log("Text ${p.id.take(8)} to $peer")
         originate(p)
-        relayText(id, rcv, body, p.createdAt, theirs)
+        relayText(id, rcv, body, p.createdAt, keys.firstOrNull())
+        return true
     }
 
     private fun relayText(id: String, to: Long, text: String, createdAt: Long, theirs: String?) {
@@ -519,9 +531,8 @@ object Mesh {
                 if ((payload.firstOrNull()?.toInt()?.and(255) ?: return) > RelayWire.MAX_NAME) {
                     val aad = "relay:${f.id}"
                     // No key, no ACK: the sender must not think it was read.
-                    payload = authorityKey?.takeIf { role == Role.ADMIN }?.let { Crypto.unlockMine(f.payload, it, aad) }
-                        ?: Crypto.unlockMine(f.payload, voiceKeys.private, aad)
-                        ?: return log("Encrypted relay text from $from: no key for it")
+                    payload = Crypto.unlockMine(f.payload, voiceKeys.private, aad)
+                        ?: return log("Relay text from $from was encrypted for another phone")
                 }
                 val (name, text) = RelayWire.parseText(payload) ?: return
                 if (ble?.link?.firstSight(f.id) == true) showText(f.id, "$name@$from", text, "IoT relay")
@@ -588,6 +599,8 @@ object Mesh {
         if (now() - fix.time > STALE_FIX_MS) return
         awaitingFix = null
         if (now() > s.expiresAt) return
+        // Nobody to encrypt it for yet: a follow-up would carry nothing. [sendDetails] sends it later.
+        if (adminKeys(r).isEmpty()) { sosFix = fix; return }
         val p = sealedSos(r, s.sender, "Location for SOS sent ${fmt(s.createdAt)}: ${s.msg}", fix)
         log("Location follow-up ${p.id.take(8)} for SOS ${s.id.take(8)}")
         originate(p)
@@ -618,7 +631,9 @@ object Mesh {
         if (prevHop in blocked) return // test aid: pretend this device is out of range
         if (prevHop == deviceId) return // own UDP broadcast heard back
         r.busy = Call.state.value != Call.State.IDLE
-        when (val e = r.receive(p, link, now())) {
+        val event = r.receive(p, link, now())
+        if (p.type == Packet.BEACON && event !is Router.Event.Drop) sendDetails()
+        when (val e = event) {
             is Router.Event.Drop ->
                 if (e.reason == "duplicate") duplicates.intValue++
                 else if (p.type != Packet.AUDIO && p.type != Packet.BEACON) log("$via: ${p.type} ${p.id.take(8)} dropped (${e.reason})")
