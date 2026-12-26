@@ -43,7 +43,7 @@ class EncryptedVoiceTest {
         val full = Crypto.lock(ByteArray(AudioFrames.MAX_BYTES), ByteArray(32), "c:1")
         val p = Router("AAAAAA", false, Router.SHARED_KEY)
             .newAudio("username@AAAAAA", "CCCCCC", "abcdef12", 999_999, full, System.currentTimeMillis(), full)
-        val relayed = p.copy(path = List(Router.MAX_HOPS + 1) { "AAAAAA" })
+        val relayed = p.copy(path = List(6) { "AAAAAA" })
         assertTrue(relayed.toJson().toByteArray().size <= 1472)
     }
 

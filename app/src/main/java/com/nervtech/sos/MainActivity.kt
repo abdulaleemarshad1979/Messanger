@@ -240,7 +240,7 @@ private fun Messages(defaultTo: String) {
         if (BleSos.problem.value.isNotEmpty()) Text(BleSos.problem.value)
         Mesh.messages.take(5).forEach { m ->
             val d = m.delivery
-            Text("${Mesh.fmt(m.at)}  ${if (d == null) "From" else "To"} ${m.peer}: ${m.text}" + (d?.let { "  [${it.label}]" } ?: ""))
+            Text("${Mesh.fmt(m.at)}  ${if (d == null) "From" else "To"} ${m.peer}: ${Mesh.readable(m.text)}" + (d?.let { "  [${it.label}]" } ?: ""))
         }
     }
 }
@@ -297,6 +297,11 @@ private fun ClearButton(label: String, onClear: () -> Unit) {
 private fun AdminScreen(onLogout: () -> Unit) {
     val ctx = LocalContext.current
     val withMic = rememberWithMic()
+    val pickKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) Mesh.loadAuthorityKey(
+            runCatching { ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() } }.getOrDefault(""),
+        )
+    }
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Pinned: alarm and call must stay on screen however far the list is scrolled.
         Header("Admin", onLogout)
@@ -310,6 +315,12 @@ private fun AdminScreen(onLogout: () -> Unit) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Text(if (Mesh.peers.intValue > 0 || Mesh.lanUp.value) "Listening for SOS" else "Listening - no nearby devices yet", fontWeight = FontWeight.Bold) }
             item { Readiness() }
+            if (!Mesh.canRead.value) item {
+                Column {
+                    Text("SOS and messages arrive encrypted. Load the authority key to read them.", fontWeight = FontWeight.Bold, color = Nerv.Danger)
+                    Button({ pickKey.launch(arrayOf("*/*")) }) { Text("Load authority key") }
+                }
+            }
             item { Text(Mesh.status.value, fontWeight = FontWeight.SemiBold) }
             item { Messages("") }
             item {
@@ -321,7 +332,7 @@ private fun AdminScreen(onLogout: () -> Unit) {
             items(Mesh.received, key = { it.id }) { r ->
                 Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Column(Modifier.padding(12.dp)) {
-                        Text("${r.sender}: ${r.msg}", fontWeight = FontWeight.Bold)
+                        Text("${r.sender}: ${Mesh.readable(r.msg)}", fontWeight = FontWeight.Bold)
                         Text("Received ${Mesh.fmt(r.receivedAt)} (sent ${Mesh.fmt(r.createdAt)})")
                         Text("App relays: ${r.appHops}  |  path ${r.path}")
                         Text("Last link: ${r.via}")

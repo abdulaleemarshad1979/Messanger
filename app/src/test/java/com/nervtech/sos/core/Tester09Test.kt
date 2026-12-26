@@ -51,7 +51,7 @@ class Tester09Test {
     }
 
     private fun signed(type: String, id: String, msg: String, to: String) = Packet(
-        id = id, type = type, sender = "x@AAAAAA", createdAt = 0, expiresAt = 60_000, hops = 5,
+        id = id, type = type, sender = "x@AAAAAA", createdAt = 0, expiresAt = 60_000,
         msg = msg, path = listOf("AAAAAA"), to = to,
     ).signed(key)
 

@@ -15,17 +15,16 @@ data class Packet(
     val sender: String,        // "username@deviceId"
     val createdAt: Long,
     val expiresAt: Long,
-    val hops: Int,             // remaining hop budget, decremented by each relay
     val msg: String,
     val ackFor: String? = null,
     val path: List<String>,    // device ids: origin first, then each app relay
     val mac: String = "",
-    val loc: String = "",      // Loc.encode() of the sender, or empty
+    val loc: String = "",      // sealed Loc.encode() of the sender on a voice chunk, or empty
     val to: String = "",       // routing target: device id, Router.ANY_ADMIN, or empty for beacons
 ) {
     val key get() = "$type:$id"
 
-    // hops/path change at every relay, so they are not signed
+    // path grows at every relay, so it is not signed. No hop limit: duplicate detection and expiry end a flood
     private fun signingString() = listOf(v, id, type, sender, createdAt, expiresAt, msg, ackFor ?: "", loc, to).joinToString("|")
 
     fun signed(k: ByteArray) = copy(mac = hmac(k, signingString()))
@@ -34,13 +33,13 @@ data class Packet(
 
     fun toJson(): String = JSONObject()
         .put("v", v).put("id", id).put("type", type).put("sender", sender)
-        .put("createdAt", createdAt).put("expiresAt", expiresAt).put("hops", hops)
+        .put("createdAt", createdAt).put("expiresAt", expiresAt)
         .put("msg", msg).put("ackFor", ackFor ?: JSONObject.NULL)
         .put("path", JSONArray(path)).put("mac", mac).put("loc", loc).put("to", to)
         .toString()
 
     companion object {
-        const val VERSION = 5
+        const val VERSION = 6
         const val SOS = "SOS"
         const val ACK = "ACK"
         const val VOICE = "VOICE"
@@ -57,10 +56,10 @@ data class Packet(
             Packet(
                 v = o.getInt("v"), id = o.getString("id"), type = o.getString("type"),
                 sender = o.getString("sender"), createdAt = o.getLong("createdAt"),
-                expiresAt = o.getLong("expiresAt"), hops = o.getInt("hops"),
+                expiresAt = o.getLong("expiresAt"),
                 msg = o.getString("msg").take(4000), // fits a sealed 200-char message
                 ackFor = if (o.isNull("ackFor")) null else o.getString("ackFor"),
-                path = List(p.length()) { p.getString(it) }, mac = o.getString("mac"), loc = o.optString("loc").take(80), to = o.optString("to").take(40),
+                path = List(p.length()) { p.getString(it) }, mac = o.getString("mac"), loc = o.optString("loc").take(400), to = o.optString("to").take(40),
             ).takeIf { it.v == VERSION && (it.type in TYPES) }
         }.getOrNull()
 

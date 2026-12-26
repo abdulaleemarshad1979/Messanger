@@ -1,5 +1,5 @@
 // Wire format. All integers little endian, written byte by byte.
-//  0 ver(4) type(3) hasPos(1) | 1 attempt(4) hop(4) | 2 via | 3 next | 4 home | 5 id(8) | 13 sender(4)
+//  0 ver(4) type(3) hasPos(1) | 1 attempt(4) unused(4), was a hop limit | 2 via | 3 next | 4 home | 5 id(8) | 13 sender(4)
 //  17 receiver(4) | 21 time(4) | 25 [lat(4) lon(4)] | payload | tag(8)
 // The tag is HMAC-SHA256 (network key) over every byte before it, cut to 8 bytes; each relay re-tags what it sends.
 // Payload of SOS/TEXT/VOICE is sealed by the phones and is opaque to relays.

@@ -40,7 +40,7 @@ class VoiceTest {
     }
 
     @Test fun packetsStayUnderOneDatagram() {
-        val p = send()[0].copy(path = List(Router.MAX_HOPS + 1) { "ABCDEF" })
+        val p = send()[0].copy(path = List(6) { "ABCDEF" })
         assertTrue("${p.toJson().length}", p.toJson().toByteArray().size < 1400)
     }
 

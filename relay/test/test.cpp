@@ -428,10 +428,10 @@ static void testReplayDuplicateExpiry() {
     uint8_t out[MAX_FRAME];
     int n = encode(f, KEY, out);
     EXPECT(!r.onPhone(out, n, s.now));
-    f.time = EPOCH + (uint32_t)(s.now / 1000); f.hop = 0; f.via = 2; f.next = 1; f.rcv = 301;   // hop limit used up
+    f.time = EPOCH + (uint32_t)(s.now / 1000); f.hop = 0; f.via = 2; f.next = 1; f.rcv = 301;   // no hop limit: taken
     n = encode(f, KEY, out);
     r.onRadio(out, n, s.now);
-    EXPECT(r.queued(TEXT) == 0);
+    EXPECT(r.queued(TEXT) == 1);
     uint8_t other[32] = {9};
     f.hop = 6; f.id = 6;
     n = encode(f, other, out);                                                  // wrong key
@@ -850,7 +850,7 @@ static void testCrowd() {
 int main(int argc, char** argv) {
     struct { const char* name; void (*fn)(); } tests[] = {
         {"hash/HMAC vectors, airtime, hearing map", testPrimitives}, {"packet sizes", testSizes},
-        {"malformed and hostile input", testHostile}, {"replay, duplicates, expiry, hop limit, wrong key", testReplayDuplicateExpiry},
+        {"malformed and hostile input", testHostile}, {"replay, duplicates, expiry, wrong key", testReplayDuplicateExpiry},
         {"SOS never evicted", testSosNeverEvicted}, {"clock set at run time", testSetEpoch}, {"store and forward, phone moves", testStoreAndForward},
         {"voice with lost fragments", testVoiceLoss}, {"bluetooth: 20-byte SOS, three receivers, pieces", testBluetooth}, {"10 relays, real map, 0/10/20 % loss", testMesh},
         {"one middle relay fails", testRelayFailure}, {"SOS under a flood", testSosUnderFlood},

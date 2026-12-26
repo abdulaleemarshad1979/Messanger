@@ -23,7 +23,7 @@ LoRa is not used. Relay pairs 4-9, 4-10 and 5-10 link only in LoRa on the simula
 | bytes | field |
 |---|---|
 | 0 | version(4) type(3) has-position(1) |
-| 1 | attempt(4) hop limit(4) |
+| 1 | attempt(4) unused(4): there is no hop limit, duplicate memory and expiry end a flood |
 | 2-4 | sending relay, next relay, sender's relay |
 | 5-12 | message id |
 | 13-24 | sender, receiver (0xFFFFFFFF = any admin), time |

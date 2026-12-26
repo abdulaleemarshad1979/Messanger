@@ -24,7 +24,9 @@ object RelayWire {
     private const val ADV_TAG = 6
     private const val PHONE_FRAME = 240 // what a phone sends; relays may send up to 255
     private const val MAX_FRAME = 255
-    private const val MAX_NAME = 16
+    const val MAX_NAME = 16
+    /** Most payload a phone's frame holds. An encrypted text starts with a byte above [MAX_NAME]. */
+    const val MAX_PAYLOAD = PHONE_FRAME - HEADER - TAG
 
     class Frame(
         val type: Int, val attempt: Int, val id: String, val snd: Long, val rcv: Long, val time: Long,
@@ -38,7 +40,7 @@ object RelayWire {
         if (o + f.payload.size + TAG > PHONE_FRAME) return null
         val b = ByteArray(o + f.payload.size + TAG)
         b[0] = (0x10 or (f.type shl 1) or if (pos) 1 else 0).toByte()
-        b[1] = ((f.attempt shl 4) or 6).toByte() // hop 6; via, next and home stay 0
+        b[1] = ((f.attempt shl 4) or 6).toByte() // low bits unused (no hop limit); via, next and home stay 0
         unhex(f.id).copyInto(b, 5)
         put(b, 13, f.snd, 4); put(b, 17, f.rcv, 4); put(b, 21, f.time, 4)
         if (pos) { put(b, 25, f.latE6!!.toLong(), 4); put(b, 29, f.lonE6!!.toLong(), 4) }

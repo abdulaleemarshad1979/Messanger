@@ -57,7 +57,7 @@ public:
         now = t;
         Frame f;
         if (!check(b, len, f) || (f.type != SOS && f.type != TEXT && f.type != ACK && f.type != VOICE)) return false;
-        f.via = 0; f.next = 0; f.home = cfg.id; f.hop = 6;
+        f.via = 0; f.next = 0; f.home = cfg.id;
         if (f.type == VOICE) return fragment(f, true);
         return data(f, true);
     }
@@ -387,7 +387,7 @@ private:
         uint8_t p[7] = {kind, cfg.id, (uint8_t)admin};
         put(p + 3, phone, 4);
         Frame f = mine(PRESENCE, cfg.id, 0);
-        f.payload = p; f.plen = sizeof p; f.hop = 3;
+        f.payload = p; f.plen = sizeof p;
         remember(f.id, 0, f.time + ttl(PRESENCE), PRESENCE);
         keep(f, FLOOD, false, 0);
     }
@@ -426,7 +426,7 @@ private:
             return;                                          // the answer is enough
         }
         // shortcut: plain flooding (every relay repeats once); add suppression if presence airtime matters
-        if (f.hop > 1 && someoneMissed(f.via)) { Frame g = f; g.hop--; keep(g, FLOOD, false, f.via); }
+        if (someoneMissed(f.via)) keep(f, FLOOD, false, f.via);
     }
 
     /** Is there a relay in my range that probably did not hear [from]? Only then is repeating a presence frame useful. */
@@ -594,9 +594,7 @@ private:
         } else if (held) {
             held->origin |= fromPhone;
         } else {
-            if (!here && f.hop == 0) return false;
             Frame g = f;
-            if (!fromPhone && g.hop) g.hop--;
             bool flood = !here && !fromPhone && f.next == 0;
             Slot* s = keep(g, here ? PENDING : flood ? FLOOD : PENDING, fromPhone, f.via);
             if (!s) return false;                            // no hop ack: the sender keeps it
@@ -875,7 +873,7 @@ private:
             uint8_t dest = homeOf(c.rcv);
             uint8_t hop = dest ? nextHop(dest, (uint16_t)(c.failed | (c.from && c.from != dest ? 1u << (c.from - 1) : 0))) : 0;
             if (hop && c.hopTo && c.hopTo != hop && !(c.failed >> (c.hopTo - 1) & 1) && viaScore(c.hopTo - 1, dest - 1) > 0.1f) hop = c.hopTo;
-            if (!hop || c.hop == 0) {
+            if (!hop) {
                 if (!dest) ask(c.rcv);
                 c.failed = 0; c.due = now + 5000 + (uint64_t)rnd(2000);
                 continue;

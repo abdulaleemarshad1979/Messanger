@@ -22,7 +22,6 @@ class RouterTest {
         val sos = a.newSos("user@A", "help", t0)
         val relayed = b.receive(wire(sos), "l", t0) as Event.Relayed
         assertEquals(listOf("A", "B"), relayed.packet.path)
-        assertEquals(Router.MAX_HOPS - 1, relayed.packet.hops)
 
         val atAdmin = c.receive(wire(relayed.packet), "l", t0) as Event.SosForAdmin
         assertEquals(sos.id, atAdmin.ack.ackFor)
@@ -36,6 +35,13 @@ class RouterTest {
         assertFalse(a.isPending(sos.id))
     }
 
+    @Test fun `no hop limit`() {
+        val chain = (0..30).map { Router("N$it", it == 30, k) }
+        var p = chain[0].newSos("user@N0", "help", t0)
+        for (r in chain.subList(1, 30)) p = (r.receive(wire(p), "l", t0) as Event.Relayed).packet
+        assertTrue(chain[30].receive(wire(p), "l", t0) is Event.SosForAdmin)
+    }
+
     @Test fun `duplicates and own echoes dropped`() {
         val a = Router("A", false, k)
         val b = Router("B", false, k)
@@ -45,12 +51,10 @@ class RouterTest {
         assertEquals(Event.Drop("duplicate"), b.receive(wire(sos), "l", t0))
     }
 
-    @Test fun `hop limit, expiry, tampering`() {
+    @Test fun `expiry, tampering`() {
         val a = Router("A", false, k)
         val b = Router("B", false, k)
         val sos = a.newSos("user@A", "help", t0)
-        assertEquals(Event.Drop("hop limit reached"), b.receive(wire(sos.copy(hops = 0)), "l", t0))
-
         val c = Router("C", false, k)
         assertEquals(Event.Drop("expired"), c.receive(wire(sos), "l", sos.expiresAt + Router.CLOCK_SKEW_MS + 1))
 

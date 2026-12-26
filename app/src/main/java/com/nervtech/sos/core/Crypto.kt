@@ -5,6 +5,7 @@ import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import org.json.JSONObject
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
@@ -19,7 +20,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * End-to-end encryption of the SOS body to the authority (officer) public key:
+ * End-to-end encryption of the SOS and of texts to the authority (officer) public key:
  * ECIES = ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM. Relays carry ciphertext they cannot read.
  * Format: "enc1:" + b64(ephemeralPub) + "." + b64(nonce) + "." + b64(ciphertext+tag)
  */
@@ -28,6 +29,10 @@ object Crypto {
     private val b64 = Base64.getEncoder()
     private val unb64 = Base64.getDecoder()
     private val rnd = SecureRandom()
+
+    /** Its private half (keys/authority_private.b64, never in the APK) is loaded onto admin phones. */
+    const val AUTHORITY_PUBLIC =
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXTI3R0bRkp9MOPd+N7cR0CGfjloe9ajWT8rVSaLd4rMg0hZUY+h7HeJVmrXKw+v5Or1IXPSROkFWj4wfzNIDeg=="
 
     fun isSealed(s: String) = s.startsWith(PREFIX)
 
@@ -120,4 +125,20 @@ object Crypto {
 
     private fun hmac(k: ByteArray, d: ByteArray) =
         Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(k, "HmacSHA256")); doFinal(d) }
+}
+
+/**
+ * What a phone sends to the admins, readable only with the authority private key. [key] is where to
+ * encrypt the reply.
+ * shortcut: anyone holding the shared signing key can still forge one, [key] included; per-device signing keys fix that.
+ */
+data class ToAdmin(val msg: String, val loc: String, val key: String) {
+    fun seal(authority: PublicKey, aad: String) =
+        Crypto.seal(JSONObject().put("m", msg).put("l", loc).put("k", key).toString(), authority, aad)
+
+    companion object {
+        fun open(sealed: String, authority: PrivateKey, aad: String): ToAdmin? = Crypto.open(sealed, authority, aad)?.let {
+            runCatching { JSONObject(it).run { ToAdmin(getString("m"), getString("l"), getString("k")) } }.getOrNull()
+        }
+    }
 }

@@ -4,7 +4,7 @@ import java.util.Base64
 import java.util.UUID
 
 /**
- * Transport-independent relay logic: validate, dedup, expire, hop-limit, route, forward, ACK.
+ * Transport-independent relay logic: validate, dedup, expire, route, forward, ACK.
  * A "link" is whatever a transport calls one neighbour ("n:<endpoint>", "lan"); "" means created here.
  * Not thread-safe: call from one thread.
  */
@@ -106,7 +106,7 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
         type: String, id: String, sender: String, msg: String, to: String, now: Long, ttl: Long = TTL_MS,
         ackFor: String? = null, loc: String = "",
     ) = Packet(
-        id = id, type = type, sender = sender, createdAt = now, expiresAt = now + ttl, hops = MAX_HOPS,
+        id = id, type = type, sender = sender, createdAt = now, expiresAt = now + ttl,
         msg = msg, ackFor = ackFor, path = listOf(myDevice), loc = loc, to = to,
     ).signed(key).also { clock = now; seen[it.key] = it.expiresAt }
 
@@ -245,10 +245,9 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
 
     private fun forMe(to: String) = to == myDevice || (to == ANY_ADMIN && isAdmin)
 
-    private fun onward(p: Packet) = p.copy(hops = maxOf(p.hops - 1, 0), path = p.path + myDevice)
+    private fun onward(p: Packet) = p.copy(path = p.path + myDevice)
 
     private fun forward(p: Packet, from: String, keep: Boolean): Event {
-        if (p.hops <= 0) return Event.Drop("hop limit reached")
         val fwd = onward(p)
         if (keep) store(fwd, from)
         return Event.Relayed(fwd, route(p.to)?.takeIf { it != from })
@@ -370,7 +369,6 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
     }
 
     companion object {
-        const val MAX_HOPS = 5
         const val RING = "ring"
         const val ACCEPT = "accept"
         const val END = "end"

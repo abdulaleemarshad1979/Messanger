@@ -46,14 +46,14 @@ Also check: let a recording run the full 10 s and auto-stop; send an SOS while a
 If Nearby connections become flaky from 0.2 on, suspect the shorter redial delay (5 s → 1.5 s) first.
 
 Limits:
-- Calls run only while the app is on screen on both ends (speaker on). They are **not encrypted**. Delay and quality over Bluetooth or relays are unmeasured. An admin phone that is locked rings and notifies; open the app to answer.
+- Calls run only while the app is on screen on both ends (speaker on). They are encrypted from 0.14. Delay and quality over Bluetooth or relays are unmeasured. An admin phone that is locked rings and notifies; open the app to answer.
 - Location is read only while the user screen is visible. An SOS sent without a recent fix gets one only if it arrives before the screen goes off, and that follow-up is a second admin card and alarm.
 - Android never starts an app that was not opened once after install, or that was force-stopped. Force stop is also how to turn the relay off.
 - The relay uses battery all the time (wake lock, radios). Measure drain.
 - Tested on iQOO I2302 (Android 16, 2026-12-03): with Autostart on, background usage allowed and "Allow all the time", the relay started by itself after a reboot. In an earlier reboot without confirming Autostart it had not started before the app was opened (~1.5 min).
 - After a reboot the relay starts only once the phone has been unlocked (Android sends the boot signal then).
 - A logged-in user or admin stays logged in after restart.
-- **Location and voice are not encrypted**: every relay, and anyone on the same Wi-Fi with the app's shared key, can read them. `Crypto.kt` exists but is not wired in.
+- From 0.16 the SOS message, location and texts to admins are encrypted to the authority key, and admin replies to the user's key. An admin phone reads them only after "Load authority key" (pick `keys/authority_private.b64`, then delete the copy from the phone). Texts between two users are **not** encrypted. The Bluetooth advert for IoT relays carries no position.
 
 ## Build and install
 
@@ -73,7 +73,7 @@ Logins are prototype credentials stored locally: `user` / `user123` and `admin` 
 
 - **Packet** ([Packet.kt](app/src/main/java/com/nervtech/sos/core/Packet.kt)): spec §12 fields as JSON (version, UUID, sender, type, created, expiry, hop budget, message, path, HMAC, sender location). Voice clips travel as `VOICE` chunks ([Voice.kt](app/src/main/java/com/nervtech/sos/core/Voice.kt)) under one acknowledgment.
 - **Router** ([Router.kt](app/src/main/java/com/nervtech/sos/core/Router.kt)): plain Kotlin with no Android dependencies, unit-tested.
-  - It checks the signature and expiry, suppresses duplicates, and decrements the hop limit (5).
+  - It checks the signature and expiry and suppresses duplicates. There is no hop limit: duplicate detection and expiry end a flood.
   - It appends this device to the path and forwards.
   - The admin auto-ACKs every SOS. Each node stops re-sending an SOS once it has seen that SOS's ACK, and returns that ACK to anyone still sending it.
   - Routes are learned from the first copy of each packet and from admin beacons (35 s lifetime). No route means flood.

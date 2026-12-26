@@ -82,7 +82,7 @@ At 60 ms: 16 header + 93 + 93 repeated + 16 tag = **218 B, 29 kbit/s** (computed
 ### Encryption
 
 - **No key, no audio.** Nothing is sent until the key exchange has finished.
-- AES-256-GCM with a 128-bit tag, end to end. Every byte except the hop limit is authenticated. Phones that forward a packet cannot read it.
+- AES-256-GCM with a 128-bit tag, end to end. Every byte except the unused hop byte is authenticated. Phones that forward a packet cannot read it.
 - Each call does a fresh ECDH P-256 exchange in RING and ACCEPT (`Crypto.kt` already has ECDH and HKDF), with one key per direction, so a key stolen later does not open old calls.
 - Nonce = stream id, packet type, sequence. The type is in the nonce because each type counts its own sequence; without it, PING and AUDIO number 5 would reuse a nonce.
 - Still visible to anyone listening: the header, and when and how often packets are sent.
@@ -127,7 +127,7 @@ Live push-to-talk in 0.15 does not apply rule 3, where silence is normal. It swi
 - Signalling stays in the existing `CALL` packets, which are re-sent until they arrive. RING and ACCEPT carry an ECDH public key and, since 0.15, a voice protocol version; the callee chooses and ACCEPT says which. A peer without a key gets no voice call. A peer without the version, not directly connected, or below Android 10 gets the 0.14 call. Long-term key, signature and codec come with pairing.
 - Audio goes over the Nearby connection the app already holds. No network, address or port is involved.
 - PING every second while nobody talks: keepalive and on-screen round-trip time. Nothing for 3 s: reconnect and keep the same keys and sequence. **Not built**: a dropped connection ends live talk (see Loss), and one `Talk` serves one call, so a sequence number never restarts under a key.
-- Relaying through phones: a relay learns stream id → link from the `CALL` packets passing through it, forwards by stream id, lowers the hop limit and drops duplicates. Until this is built there is no multi-hop live voice.
+- Relaying through phones: a relay learns stream id → link from the `CALL` packets passing through it, forwards by stream id and drops duplicates (no hop limit). Until this is built there is no multi-hop live voice.
 
 ## 4. Push-to-talk first
 
