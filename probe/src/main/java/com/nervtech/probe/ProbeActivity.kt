@@ -26,7 +26,8 @@ import kotlin.concurrent.thread
  * rate at once, so a pass also covers the radio load of a full-duplex call.
  * role=talk is the live push-to-talk test on both phones; host=true makes one of them the Nearby advertiser.
  * role=loop runs the talk path on one phone: 3 s of microphone through packet and jitter buffer to its speaker.
- * Extras: role=echo|ping|talk|loop, conn=balanced, secs=30, delay=<seconds before measuring, to unplug and walk>.
+ * role=caps lists the phone's radio features; role=tx and role=rx compare Bluetooth 1M and Coded PHY (Ble.kt).
+ * Extras: role=echo|ping|talk|loop|caps|tx|rx, phy=1m|coded|both, conn=balanced, secs=30, delay=<seconds before measuring, to unplug and walk>.
  */
 @SuppressLint("MissingPermission") // run.sh installs with -g, which grants everything
 class ProbeActivity : Activity() {
@@ -43,6 +44,7 @@ class ProbeActivity : Activity() {
     private val session by lazy { Session() }
     @Volatile private var toPeer: ((ByteArray) -> Unit)? = null // set once the link is up
     private val sender = Executors.newSingleThreadExecutor()
+    private var stopBle: () -> Unit = {}
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -54,6 +56,9 @@ class ProbeActivity : Activity() {
         val role = intent.getStringExtra("role") ?: return say("Start me from probe/run.sh")
         tag = "role=$role"
         if (role == "loop") return run { thread { loopback() } }
+        if (role == "caps") return run { radioCaps(this, ::say); say("DONE $tag") }
+        if (role == "tx") return run { stopBle = bleAdvertise(this, intent.getStringExtra("phy") ?: "both", ::say) }
+        if (role == "rx") return run { stopBle = bleReceive(this, ::say) }
         if (role == "talk") showTalk()
         startNearby(role)
     }
@@ -247,6 +252,7 @@ class ProbeActivity : Activity() {
     override fun onDestroy() {
         running = false
         talk?.close()
+        stopBle()
         sender.shutdownNow()
         nearby?.run { stopAdvertising(); stopDiscovery(); stopAllEndpoints() }
         super.onDestroy()

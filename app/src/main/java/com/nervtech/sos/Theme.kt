@@ -20,7 +20,6 @@ object Nerv {
     val Panel = Color(0xFF14181C)
     val Ink = Color(0xFFF2F2F2)
     val Body = Color(0xFFBDBDBD)
-    val Mute = Color(0xFF8B949E)
     val Hairline = Color(0xFF3D3A39)
     val Accent = Color(0xFFFA5C19)
     val OnAccent = Color(0xFF101010)

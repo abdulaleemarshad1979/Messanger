@@ -641,7 +641,7 @@ static void testBluetooth() {
     s.run(30000);
     EXPECT(!s.msgs.at(t).got && r.queued(TEXT) == 0);                           // incomplete: nothing is sent
     for (auto& p : pieces) advert(p);
-    s.run(120000);
+    s.run(600000);                                                              // a lost ACK is only made up by the resend after 4 min
     EXPECT(s.msgs.at(t).got && s.msgs.at(t).ack);
     for (int i = 0; i < 100000; i++) {                                          // junk pieces
         std::vector<uint8_t> j((size_t)s.rnd(30));

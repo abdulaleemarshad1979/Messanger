@@ -14,6 +14,14 @@ class StatsTest {
         )
     }
 
+    @Test fun phyWindowCountsNumbersOnceAndKeepsASilence() {
+        val w = PhyWindow()
+        assertEquals("got=0/25 loss=100% longest_gap_ms=- rssi_median=-", w.report(5000, 25))
+        w.add(1, -60, 6000); w.add(1, -70, 6100); w.add(2, -80, 6200)
+        assertEquals("got=2/25 loss=92% longest_gap_ms=3800 rssi_median=-70", w.report(10000, 25))
+        assertEquals("got=0/25 loss=100% longest_gap_ms=8800 rssi_median=-", w.report(15000, 25))
+    }
+
     @Test fun nothingBack() {
         assertEquals(
             "sent=2 back=0 loss=100.0% rtt_ms p50=- p95=- p99=- max=- longest_gap_ms=0",

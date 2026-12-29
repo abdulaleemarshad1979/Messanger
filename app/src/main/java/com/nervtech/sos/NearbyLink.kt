@@ -191,8 +191,14 @@ class NearbyLink(
     fun isDirect(device: String) = device in connected.values
 
     /** To the neighbour [device] and nobody else, for live voice. [failed] runs if the packet cannot go. */
-    fun sendTo(device: String, b: ByteArray, failed: (String) -> Unit) {
-        val ids = connected.filterValues { it == device }.keys.toList()
+    fun sendTo(device: String, b: ByteArray, failed: (String) -> Unit) =
+        sendVoice(connected.filterValues { it == device }.keys.toList(), b, failed)
+
+    /** Live voice on one link, for a path through relay phones. */
+    fun sendOn(link: String, b: ByteArray, failed: (String) -> Unit) =
+        sendVoice(connected.keys.filter { link(it) == link }, b, failed)
+
+    private fun sendVoice(ids: List<String>, b: ByteArray, failed: (String) -> Unit) {
         if (ids.isEmpty()) return failed("no direct link")
         client.sendPayload(ids, Payload.fromBytes(b)).addOnFailureListener { failed(it.message ?: "refused") }
     }

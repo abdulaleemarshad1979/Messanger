@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import com.nervtech.sos.core.AudioIn
 import com.nervtech.sos.core.Crypto
 import com.nervtech.sos.core.Router
+import com.nervtech.sos.core.VoicePath
 import com.nervtech.sos.voice.Talk
 import java.security.KeyPair
 import java.util.UUID
@@ -37,6 +38,9 @@ object Call {
     private var talk: Talk? = null // one per call, never made again: its packet counter starts at 0
     private var unsent = 0 // live voice packets that could not go
     private var theirVoice = 0 // the protocol version the caller offered
+    private var path: VoicePath? = null // live voice through relay phones: agreed, or for the callee being checked
+    private val checks = HashMap<String, VoicePath>() // caller: callees checking their path to me
+    private var myPublic = ""
     private var ringtone: Ringtone? = null
     private var since = 0L
     private var lastHeard = 0L
@@ -63,15 +67,49 @@ object Call {
     }
 
     fun accept() {
-        if (state.value != State.RINGING) return
+        if (state.value != State.RINGING || path != null) return
         stopRinging()
         val mine = Crypto.newKeyPair()
         keys = Crypto.callKeys(mine, theirKey, id) ?: return end(CANNOT_ENCRYPT)
+        myPublic = Crypto.encode(mine.public)
         // The callee decides for both, and the accept says which.
-        live.value = theirVoice >= VOICE && myVoice == VOICE && Mesh.isDirect(peer)
-        Mesh.log("Voice mode: theirs=$theirVoice mine=$myVoice direct=${Mesh.isDirect(peer)} hold-to-talk=${live.value}")
-        Mesh.sendSignal(Router.ACCEPT, peer, id, publicKey = Crypto.encode(mine.public), voice = if (live.value) VOICE else 0)
+        val direct = Mesh.isDirect(peer)
+        val link = Mesh.voiceLink(id)
+        Mesh.log("Voice mode: theirs=$theirVoice mine=$myVoice direct=$direct")
+        if (!direct && theirVoice >= RELAYED && myVoice != 0 && link != null) check(link)
+        else answer(if (direct && theirVoice >= VOICE && myVoice != 0) VOICE else 0)
+    }
+
+    private fun answer(voice: Int) {
+        live.value = voice != 0
+        Mesh.sendSignal(Router.ACCEPT, peer, id, publicKey = myPublic, voice = voice)
         connect()
+    }
+
+    /** Before answering: does a live voice packet get to the caller and back through the phones in between? */
+    private fun check(link: String) {
+        val secret = keys ?: return
+        path = VoicePath(id, false, secret.send, secret.receive, link)
+        since = now()
+        info.value = "Connecting..."
+        Mesh.sendSignal(Router.PROBE, peer, id, publicKey = myPublic)
+        checking.run()
+    }
+
+    private val checking: Runnable = object : Runnable {
+        override fun run() {
+            val p = path ?: return
+            if (state.value != State.RINGING) return
+            if (now() - since < CHECK_MS) {
+                Mesh.sendVoiceOn(p.link, p.ping()) {}
+                main.postDelayed(this, CHECK_EVERY_MS)
+            } else { // an older app on the way: the call as it was before
+                path = null
+                Mesh.log("No live voice path through the relays")
+                info.value = ""
+                answer(0)
+            }
+        }
     }
 
     /** Hang up, cancel or decline. */
@@ -83,7 +121,7 @@ object Call {
 
     /** The microphone is only used while the app is on screen. */
     fun onAppHidden() {
-        if (state.value == State.CALLING || state.value == State.ACTIVE) end("Call ended: app left the screen")
+        if (state.value == State.CALLING || state.value == State.ACTIVE || path != null) end("Call ended: app left the screen")
     }
 
     fun onSignal(e: Router.Event.CallSignal) {
@@ -108,7 +146,9 @@ object Call {
                 peer = e.from; peerName.value = e.sender // first admin to answer an "any admin" call
                 if (seeking) Mesh.sendSignal(Router.TAKEN, Router.ANY_ADMIN, id, peer) // others stop ringing
                 keys = myKeys?.let { Crypto.callKeys(it, e.publicKey, id) }
-                live.value = e.voice == VOICE && myVoice == VOICE
+                live.value = e.voice != 0 && myVoice != 0
+                path = if (e.voice == RELAYED) checks[e.from] else null
+                checks.clear()
                 if (keys == null) end(CANNOT_ENCRYPT) else connect()
             }
             Router.END -> if (e.callId == id && state.value != State.IDLE) {
@@ -117,6 +157,13 @@ object Call {
                     // One admin declined an unanswered call: hang up so any other ringing admin stops too.
                     peer == Router.ANY_ADMIN -> end("Call ended by ${e.sender}")
                 }
+            }
+            Router.PROBE -> if (e.callId == id && state.value == State.CALLING && myVoice != 0 &&
+                (peer == Router.ANY_ADMIN || e.from == peer) && e.from !in checks
+            ) {
+                val secret = myKeys?.let { Crypto.callKeys(it, e.publicKey, id) } ?: return
+                checks[e.from] = VoicePath(id, true, secret.send, secret.receive)
+                since = now() // answering: not "No answer" now
             }
             Router.PTT -> if (e.callId == id && e.from == peer && state.value == State.ACTIVE) pushToTalk()
             // Not end(): a hang-up from here must not reach the caller, who is talking to someone else.
@@ -135,9 +182,24 @@ object Call {
         heard?.accept(e.seq, data, prev)?.forEach { audio?.play(it) }
     }
 
-    /** A binary voice packet from the direct neighbour [from]. */
-    fun onVoice(packet: ByteArray, from: String) {
-        if (state.value == State.ACTIVE && from == peer) talk?.receive(packet)
+    /** A binary voice packet from the direct neighbour [from] on [link]; through relays, only its key says whose. */
+    fun onVoice(packet: ByteArray, from: String, link: String) {
+        val paths = path?.let { listOf(it) } ?: checks.values.toList()
+        if (paths.isEmpty()) {
+            if (state.value == State.ACTIVE && from == peer) talk?.receive(packet)
+            return
+        }
+        for (p in paths) {
+            val reply = p.receive(packet, link, now()) ?: continue
+            if (reply.isNotEmpty()) Mesh.sendVoiceOn(link, reply) {}
+            if (state.value == State.ACTIVE) talk?.receive(packet)
+            else if (state.value == State.RINGING && p.answered) {
+                main.removeCallbacks(checking)
+                info.value = ""
+                answer(RELAYED)
+            }
+            return
+        }
     }
 
     /** The talk button, pressed or let go. */
@@ -176,6 +238,9 @@ object Call {
         audio?.stop(); audio = null
         talk?.close(); talk = null
         talking.value = false
+        main.removeCallbacks(checking)
+        path = null
+        checks.clear()
     }
 
     private fun counters() = talk?.let { "${it.counters}  not sent $unsent" }
@@ -216,23 +281,29 @@ object Call {
     private fun connectTalk(secret: Crypto.CallKeys, callId: String, to: String) {
         unsent = 0
         fun current() = state.value == State.ACTIVE && id == callId
-        if (!Mesh.isDirect(to)) return stopLive("no direct link")
+        val relayed = path
+        if (relayed == null && !Mesh.isDirect(to)) return stopLive("no direct link")
+        relayed?.heardAt = now()
         talk = runCatching {
             Talk(
                 Mesh.context, secret.send, secret.receive,
                 send = { packet ->
                     main.post {
-                        if (current()) Mesh.sendVoicePacket(to, packet) { why ->
+                        if (!current()) return@post
+                        val failed = { why: String ->
                             if (current() && unsent++ == 0) Mesh.log("Voice packet not sent: $why")
                         }
+                        if (relayed == null) Mesh.sendVoicePacket(to, packet, failed)
+                        else Mesh.sendVoiceOn(relayed.link, packet, failed)
                     }
                 },
                 log = { line -> main.post { Mesh.log(line) } },
                 onError = { error -> main.post { if (current()) stopLive(error) } },
                 onFloorLost = { talking.value = false }, // already on main: that is where packets arrive
+                streamId = relayed?.stream,
             )
         }.getOrElse { return stopLive("${it.message}") }
-        Mesh.log("In call with ${peerName.value} (hold to talk)")
+        Mesh.log("In call with ${peerName.value} (hold to talk${if (relayed != null) ", through relay phones" else ""})")
     }
 
     /** Live push-to-talk cannot go on: recorded clips take over on both ends, for the rest of the call. */
@@ -275,7 +346,13 @@ object Call {
                 State.RINGING -> if (now() - since > Router.CALL_TTL_MS) return end("Missed call from ${peerName.value}")
                 State.ACTIVE -> if (live.value) {
                     // Nobody talking is normal here, so the silence and weak-link rules below do not apply.
-                    if (!Mesh.isDirect(peer)) return stopLive("direct link lost")
+                    val relayed = path
+                    if (relayed == null) {
+                        if (!Mesh.isDirect(peer)) return stopLive("direct link lost")
+                    } else {
+                        if (relayed.lost(now())) return stopLive("path through the relays lost")
+                        Mesh.sendVoiceOn(relayed.link, relayed.ping()) {}
+                    }
                     info.value = counters().replaceFirstChar(Char::uppercase)
                 } else {
                     if (now() - lastHeard > SILENT_LINK_MS || heard?.weak(now(), audio?.dropped ?: 0) == true) {
@@ -307,8 +384,11 @@ object Call {
     }
 
     private fun now() = System.currentTimeMillis()
-    private const val VOICE = 1 // binary live voice protocol version
-    private val myVoice = if (Build.VERSION.SDK_INT >= 29) VOICE else 0 // Android has an Opus encoder from 10
+    private const val VOICE = 1 // binary live voice protocol version, between direct neighbours
+    private const val RELAYED = 2 // offered: can also go through relay phones; accepted: does
+    private val myVoice = if (Build.VERSION.SDK_INT >= 29) RELAYED else 0 // Android has an Opus encoder from 10
+    private const val CHECK_MS = 3_000L
+    private const val CHECK_EVERY_MS = 500L
     private const val CANNOT_ENCRYPT = "Their app cannot encrypt, so there is no voice call. Ask them to update."
     private const val SILENT_LINK_MS = 8_000L
     private const val REROUTE_MS = 2_500L

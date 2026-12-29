@@ -16,6 +16,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,7 @@ import java.security.KeyPair
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
 
 /** App-wide state + glue between Router and transports. Everything here runs on the main thread. */
 @SuppressLint("StaticFieldLeak") // holds applicationContext only
@@ -86,6 +88,7 @@ object Mesh {
     /** True once the service has run: from then on it is restarted after boot. */
     val relayEnabled get() = prefs.getBoolean("relay", false)
     private val main = Handler(Looper.getMainLooper())
+    private val logWriter = Executors.newSingleThreadExecutor() // one thread keeps the lines in order
     private var router: Router? = null
     private var nearby: NearbyLink? = null
     private var lan: LanLink? = null
@@ -217,7 +220,8 @@ object Mesh {
         val r = router ?: return
         mySos?.let { s ->
             // One SOS at a time: repeated presses re-send the active one instead of flooding new ids.
-            if (!mySosAcked && r.isPending(s.id) && now() < s.expiresAt) {
+            // Past the relays' limit a press makes a new one, with a fresh advert and position.
+            if (!mySosAcked && r.isPending(s.id) && now() < relayDeadline(s)) {
                 ble?.poll()
                 broadcast(s); log("SOS ${s.id.take(8)} re-sent (already active)"); return
             }
@@ -231,7 +235,7 @@ object Mesh {
         log("SOS generated ${p.id.take(8)} for ${p.to}, location ${fix?.describe(now()) ?: "not available yet"}")
         originate(p)
         bleTime = 0
-        relayBroadcast(p, fix, p.expiresAt) // relays refuse an SOS older than this
+        relayBroadcast(p, fix, relayDeadline(p))
         // The 20-byte advert has no room for a typed message: it follows as a text once a relay has the SOS.
         if (msg.isNotBlank()) relayText(RelayWire.textId(UUID.randomUUID().toString()), RelayWire.ADMIN, msg.trim(), p.createdAt)
         val n = nearby?.peers() ?: 0
@@ -341,6 +345,13 @@ object Mesh {
 
     fun sendVoicePacket(device: String, packet: ByteArray, failed: (String) -> Unit) {
         nearby?.sendTo(device, packet, failed) ?: failed("relay stopped")
+    }
+
+    /** The link toward the caller of [callId], if its ring reached this phone over Nearby. */
+    fun voiceLink(callId: String) = router?.voice?.toCaller(callId)
+
+    fun sendVoiceOn(link: String, packet: ByteArray, failed: (String) -> Unit) {
+        nearby?.sendOn(link, packet, failed) ?: failed("relay stopped")
     }
 
     fun sendAudio(target: String, callId: String, seq: Int, data: ByteArray, prev: ByteArray) {
@@ -456,7 +467,7 @@ object Mesh {
         val lon = f.lonE6
         val loc = if (hasFix && lat != null && lon != null) Loc(lat / 1e6, lon / 1e6, 0, f.time * 1000).encode() else ""
         // Shown already: this frame again, or the mesh copy (unless only this one knows where the sender is).
-        if ((received + cleared).any {
+        if (inHistory {
                 it.id == id || (!it.id.startsWith("relay-") && it.msg != VOICE_MSG && (it.loc.isNotEmpty() || loc.isEmpty()) &&
                     RelayWire.sameSos(it.sender, it.createdAt, from, f.time))
             }
@@ -467,6 +478,8 @@ object Mesh {
         log("SOS from $from via IoT relay; ACK sent")
         alert(rec)
     }
+
+    private inline fun inHistory(match: (Received) -> Boolean) = received.any(match) || cleared.any(match)
 
     fun notifyCall(title: String) = notify(CALL_NOTIFICATION, title, "Open Nerv SOS to answer")
 
@@ -497,8 +510,11 @@ object Mesh {
         val p = r.newSos(s.sender, "Location for SOS sent ${fmt(s.createdAt)}: ${s.msg}", now(), loc = fix.encode())
         log("Location follow-up ${p.id.take(8)} for SOS ${s.id.take(8)}")
         originate(p)
-        if (s.type == Packet.SOS) relayBroadcast(p, fix, s.expiresAt) // same deadline; voice follow-ups have no advert
+        if (s.type == Packet.SOS) relayBroadcast(p, fix, relayDeadline(s)) // same deadline; voice follow-ups have no advert
     }
+
+    /** IoT relays refuse an SOS older than their own time to live, shorter than the mesh's. */
+    private fun relayDeadline(p: Packet) = minOf(p.expiresAt, p.createdAt + RelayWire.TTL_S * 1000)
 
     /** The same SOS as a BLE advert for IoT relays. A newer one must differ in time, or an old confirm would stop it. */
     private fun relayBroadcast(p: Packet, fix: Loc?, deadline: Long) {
@@ -512,9 +528,12 @@ object Mesh {
 
     private fun onBytes(bytes: ByteArray, via: String, link: String) {
         val r = router ?: return
-        // A live voice packet is binary and starts with a byte JSON never does. Taken from a direct neighbour only.
+        // A live voice packet is binary and starts with a byte JSON never does. Taken over Nearby only.
         if (bytes.firstOrNull() == VoicePacket.MAGIC) {
-            nearby?.device(link)?.let { Call.onVoice(bytes, it) }
+            val from = nearby?.device(link) ?: return
+            val next = r.voice.forward(bytes, link) // another pair's call: passed on, unread
+            if (next == null) Call.onVoice(bytes, from, link)
+            else nearby?.sendOn(next, bytes) { why -> Log.d("Mesh", "voice not passed on: $why") }
             return
         }
         val p = Packet.fromJson(String(bytes)) ?: return log("$via: malformed packet dropped")
@@ -529,7 +548,7 @@ object Mesh {
             is Router.Event.SosForAdmin -> {
                 val s = e.sos
                 // Router memory resets on re-login but history persists: re-ACK without a second alarm/entry.
-                if ((received + cleared).any { it.id == s.id }) { answer(e.ack, e.link); return log("SOS ${s.id.take(8)} already in history; ACK re-sent") }
+                if (inHistory { it.id == s.id }) { answer(e.ack, e.link); return log("SOS ${s.id.take(8)} already in history; ACK re-sent") }
                 val rec = Received(s.id, s.sender, s.msg, now(), s.createdAt, s.path.size - 1, s.path.joinToString(" > "), via, s.loc)
                 val device = s.sender.substringAfterLast('@')
                 val relayCopy = { it: Received -> it.id.startsWith("relay-") && RelayWire.sameSos(it.sender, it.createdAt, device, s.createdAt / 1000) }
@@ -568,7 +587,7 @@ object Mesh {
                 val id = e.ack.ackFor!!
                 // Nobody to play it to: keep nothing and let the sender go on retrying.
                 if (!loggedIn.value) { r.discardAck(id); return log("Voice ${id.take(8)} not kept: not logged in") }
-                if ((received + cleared).any { it.id == id }) { answer(e.ack, e.link); return log("Voice ${id.take(8)} already in history; ACK re-sent") }
+                if (inHistory { it.id == id }) { answer(e.ack, e.link); return log("Voice ${id.take(8)} already in history; ACK re-sent") }
                 val audio = if (e.callId.isEmpty()) Crypto.unlockMine(e.audio, voiceKeys.private, "voice:$id")
                 else Crypto.unlock(e.audio, Call.clipKey(e.callId), "voice:$id")
                 if (audio == null) { // no ACK: the sender must not think it was heard
@@ -778,10 +797,12 @@ object Mesh {
         val line = "${logTime.format(Date(now()))} $msg"
         log.add(0, line)
         if (log.size > 300) log.removeRange(300, log.size)
-        runCatching {
-            // The relay now runs for weeks: keep at most two 1 MB log files.
-            if (logFile.length() > 1_000_000) logFile.renameTo(File(app.filesDir, "comm_log.old.txt"))
-            logFile.appendText("$deviceId $line\n")
+        logWriter.execute {
+            runCatching {
+                // The relay now runs for weeks: keep at most two 1 MB log files.
+                if (logFile.length() > 1_000_000) logFile.renameTo(File(app.filesDir, "comm_log.old.txt"))
+                logFile.appendText("$deviceId $line\n")
+            }
         }
     }
 
@@ -827,10 +848,10 @@ object Mesh {
     private const val CALL_NOTIFICATION = 2
     private const val TICK_MS = 3_000L
     private const val MAX_HELD = 5
-    private const val CLEARED_MS = 3_600_000L // longer than any SOS or clip is re-sent
+    private const val CLEARED_MS = Router.SOS_TTL_MS + 10 * 60_000L // longer than any SOS or clip is re-sent
     private const val LAN_REPEAT_MS = 300L
     private val BYE_REPEAT_MS = longArrayOf(1_500, 3_000, 4_500, 6_000)
-    private const val LAN = "lan"
+    private const val LAN = Router.LAN_LINK
     private const val KEPT_MESSAGES = 30
     private const val VOICE_MSG = "Voice message"
     private const val STALE_FIX_MS = 2 * 60_000L

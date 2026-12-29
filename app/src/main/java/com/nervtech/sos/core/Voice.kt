@@ -16,9 +16,13 @@ object Voice {
     data class Chunk(val voiceId: String, val index: Int, val total: Int, val data: ByteArray, val callId: String)
 
     fun split(audio: ByteArray, callId: String = ""): List<String> {
-        val parts = audio.asList().chunked(CHUNK_BYTES)
-        require(parts.size in 1..MAX_CHUNKS) { "clip empty or too long" }
-        return parts.map { "${parts.size}${if (callId.isEmpty()) "" else "/$callId"}:${Base64.getEncoder().encodeToString(it.toByteArray())}" }
+        val count = (audio.size + CHUNK_BYTES - 1) / CHUNK_BYTES
+        require(count in 1..MAX_CHUNKS) { "clip empty or too long" }
+        val head = "$count${if (callId.isEmpty()) "" else "/$callId"}:"
+        return List(count) {
+            val chunk = audio.copyOfRange(it * CHUNK_BYTES, minOf((it + 1) * CHUNK_BYTES, audio.size))
+            head + Base64.getEncoder().encodeToString(chunk)
+        }
     }
 
     fun parse(p: Packet): Chunk? = runCatching {

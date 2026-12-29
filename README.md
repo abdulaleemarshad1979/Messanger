@@ -55,6 +55,14 @@ Limits:
 - A logged-in user or admin stays logged in after restart.
 - **SOS text, location and text messages are not encrypted**: every relay, and anyone with the app's shared key, can read them. Voice messages and calls are encrypted.
 
+## Update 0.19 (built and unit-tested, **not yet tested on phones**)
+
+Wire formats are unchanged, so 0.18 and 0.19 can talk to each other.
+
+- **Hold-to-talk packets are smaller, about 125 B instead of 218 B:** Opus 12 kbit/s as before, now sent once (the direct link measured no loss). Same sound; should hold up better on a weak link. **Check:** talk both ways, close and at the edge of range; watch "not sent" and "concealed".
+- **An SOS is re-sent for 1 hour** instead of 15 min. IoT relays still stop at 15 min (`RelayWire.TTL_S`), and a press after that makes a new SOS as before.
+- The log file is written off the main thread, and voice playback and voice messages make less garbage.
+
 ## Build and install
 
 ```bash
@@ -77,7 +85,7 @@ Logins are prototype credentials stored locally: `user` / `user123` and `admin` 
   - It appends this device to the path and forwards.
   - The admin auto-ACKs every SOS. Each node stops re-sending an SOS once it has seen that SOS's ACK, and returns that ACK to anyone still sending it.
   - Routes are learned from the first copy of each packet and from admin beacons (35 s lifetime). No route means flood.
-- **Transports**: each packet goes out on both. The first send follows the route; unacknowledged packets are then flooded after 5 s, with gaps of 3, 6, 12, 24 and then 60 s until they expire (15 min). A new link gets them at once.
+- **Transports**: each packet goes out on both. The first send follows the route; unacknowledged packets are then flooded after 5 s, with gaps of 3, 6, 12, 24 and then 60 s until they expire (an SOS after 1 hour, everything else after 15 min or less). A new link gets them at once.
   - [NearbyLink.kt](app/src/main/java/com/nervtech/sos/NearbyLink.kt): Google Nearby Connections, `P2P_CLUSTER`, over BT/BLE/Wi-Fi with no internet. It needs the app on both ends.
   - [LanLink.kt](app/src/main/java/com/nervtech/sos/LanLink.kt): UDP broadcast on port 47474 over any joined Wi-Fi, **including a hotspot with no internet**. This lets a phone without the app act as the intermediary in experiment 3.
 - **MeshService**: a foreground service plus a partial wake lock, so receiving and relaying continue with the screen off.

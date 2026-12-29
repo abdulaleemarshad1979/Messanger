@@ -137,6 +137,8 @@ class RouterTest {
         val a = Router("A", false, k)
         a.newSos("u@A", "x", t0)
         a.prune(t0 + Router.TTL_MS + 1)
+        assertEquals(1, a.outbox.size) // an SOS outlives everything else
+        a.prune(t0 + Router.SOS_TTL_MS + 1)
         assertTrue(a.outbox.isEmpty())
     }
 }

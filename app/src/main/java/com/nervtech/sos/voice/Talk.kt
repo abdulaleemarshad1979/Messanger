@@ -34,9 +34,10 @@ class Talk(
     private val log: (String) -> Unit,
     private val onError: (String) -> Unit = log, // microphone or speaker failed, on an audio thread
     private val onFloorLost: () -> Unit = {},    // the peer won a collision, on the thread that called [receive]
+    streamId: Int? = null,                       // set when relays have to know it; else random
 ) {
     private val am = ctx.getSystemService(AudioManager::class.java)
-    private val stream = SecureRandom().nextInt()
+    private val stream = streamId ?: SecureRandom().nextInt()
     private val born = SystemClock.elapsedRealtime()
     private var seq = 0
     private var nextTime = 0
@@ -70,6 +71,7 @@ class Talk(
     private val encoder by lazy {
         MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply { // Android 10 and later
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, RATE, 1)
+            // The direct link is reliable (measured: nothing concealed), so no frame is sent twice.
             format.setInteger(MediaFormat.KEY_BIT_RATE, 12_000)
             // Constant size: with variable bit rate the packet lengths hint at what is said, encrypted or not.
             format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
@@ -159,16 +161,14 @@ class Talk(
             // Media time follows the clock, so silence between bursts is visible to the receiver.
             var time = maxOf(((SystemClock.elapsedRealtime() - born) / 20).toInt(), nextTime)
             val frames = ArrayList<ByteArray>()
-            var prev = emptyList<ByteArray>()
             var first = true
             fun emit(end: Boolean) {
-                val packet = VoicePacket(stream, seq++, time, frames.toList(), prev, start = first, end = end)
+                val packet = VoicePacket(stream, seq++, time, frames.toList(), start = first, end = end)
                 if (firstSentAt == 0L) firstSentAt = SystemClock.elapsedRealtime()
                 send(packet.seal(sendKey))
                 sent++
                 first = false
                 time += frames.size
-                prev = frames.toList()
                 frames.clear()
             }
 
@@ -269,9 +269,9 @@ class Talk(
                 var o = dec.dequeueOutputBuffer(info, 10_000)
                 while (o >= 0 || o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     if (o >= 0) {
-                        // The decoder picks the output rate, so ask it.
-                        val r = dec.getOutputFormat(o).getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        if (r != rate) { track?.release(); track = track(r).also { it.play() }; rate = r }
+                        // The decoder picks the output rate, so ask it, once.
+                        if (rate == 0) rate = dec.getOutputFormat(o).getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        if (track == null) track = track(rate).also { it.play() }
                         last = ByteArray(info.size).also { dec.getOutputBuffer(o)!!.apply { position(info.offset) }.get(it) }
                         track?.write(last, 0, last.size)
                         if (last.isNotEmpty()) {
@@ -282,6 +282,7 @@ class Talk(
                         }
                         dec.releaseOutputBuffer(o, false)
                     }
+                    else { rate = 0; track?.release(); track = null } // format changed: read the rate again
                     o = dec.dequeueOutputBuffer(info, 0)
                 }
             }

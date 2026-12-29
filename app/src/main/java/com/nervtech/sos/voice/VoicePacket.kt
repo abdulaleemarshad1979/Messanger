@@ -10,7 +10,7 @@ import javax.crypto.spec.SecretKeySpec
  * docs/VOICE_PROTOCOL.md section 3. Little endian:
  *   0 0xA1 | 1 type(bits 0-2) START(3) END(4) | 2 hop | 3 stream(4) | 7 seq(4) | 11 time(4) | 15 codec(0-2) n(3-6)
  *   16 frames as [length][bytes], n new ones then the previous packet's, encrypted | tag(16)
- * AES-256-GCM (the key length decides) with a 128-bit tag authenticates every header byte except hop, which relays change.
+ * AES-256-GCM (the key length decides) with a 128-bit tag authenticates every header byte except hop, which is unused.
  */
 class VoicePacket(
     val stream: Int,            // random per talker per call
@@ -38,6 +38,8 @@ class VoicePacket(
     companion object {
         const val MAGIC = 0xA1.toByte() // never '{', so it cannot be taken for the app's JSON packets
         const val AUDIO = 1
+        const val PING = 2 // no frames: keeps a relayed path checked
+        const val PONG = 3
         const val OPUS = 1
         const val HEADER = 16
         private const val TAG = 16

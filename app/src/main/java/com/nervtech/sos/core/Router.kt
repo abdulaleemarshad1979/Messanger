@@ -47,6 +47,9 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
 
     private class Route(val link: String, val hops: Int, val at: Long)
 
+    /** Passes live voice on for calls that are not this phone's. */
+    val voice = VoiceRelay()
+
     /** Set while this phone is in a call, so a ring for "any admin" passes it by to another one. */
     var busy = false
 
@@ -75,6 +78,7 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
 
     fun linkDown(link: String) {
         routes.values.removeAll { it.link == link }
+        voice.linkDown(link)
     }
 
     /** Forget the way to [dest] so the next packets flood. */
@@ -116,7 +120,7 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
 
     fun newSos(sender: String, msg: String, now: Long, id: String = UUID.randomUUID().toString(), loc: String = ""): Packet {
         clock = now
-        val p = packet(Packet.SOS, id, sender, msg, adminHint(), now, loc = loc)
+        val p = packet(Packet.SOS, id, sender, msg, adminHint(), now, SOS_TTL_MS, loc = loc)
         pending += id
         store(p, "")
         return p
@@ -238,7 +242,7 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
             }
             ACCEPT, TAKEN -> {
                 if (action == TAKEN) taken += callId
-                outbox.keys.removeAll { it.startsWith("$prefix$RING.") }
+                outbox.keys.removeAll { it.startsWith("$prefix$RING.") || it.startsWith("$prefix$PROBE.") }
             }
         }
     }
@@ -270,7 +274,7 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
         val mine = when (action) {
             // msg says what the caller wants, "to" only says which way to go: any admin that gets the ring takes it.
             RING -> if (arg == ANY_ADMIN) isAdmin && !busy else p.to == myDevice
-            ACCEPT, END, PTT -> forMe(p.to)
+            ACCEPT, END, PTT, PROBE -> forMe(p.to)
             TAKEN -> isAdmin
             else -> return Event.Drop("bad call packet")
         }
@@ -293,6 +297,10 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
         if (now > p.expiresAt + CLOCK_SKEW_MS) return Event.Drop("expired")
         val origin = p.path.firstOrNull() ?: return Event.Drop("no path")
         clock = now
+        // Before the duplicate check: the first copy may have come over Wi-Fi, which carries no live voice.
+        if (p.type == Packet.CALL && from.isNotEmpty() && from != LAN_LINK && myDevice !in p.path && p.msg.startsWith("$RING:")) {
+            voice.ring(p.id.substringBefore('.'), from)
+        }
         // Already acknowledged: whoever is still sending it missed the ACK, so hand it back that way.
         if (p.type != Packet.ACK) {
             val ackId = if (p.type == Packet.VOICE) p.id.substringBefore('.') else p.id
@@ -375,10 +383,15 @@ class Router(private val myDevice: String, private val isAdmin: Boolean, private
         const val TAKEN = "taken"
         /** The link is too weak for live audio: both ends go on with recorded clips. */
         const val PTT = "ptt"
+        /** The callee's key, sent before it answers, to check that live voice gets through the relays. */
+        const val PROBE = "probe"
+        const val LAN_LINK = "lan"
         const val ANY_ADMIN = "admin"
         const val CALL_TTL_MS = 30_000L
         const val AUDIO_TTL_MS = 5_000L
         const val TTL_MS = 15 * 60_000L
+        /** An SOS is worth delivering late, so it is re-sent longer than anything else. */
+        const val SOS_TTL_MS = 60 * 60_000L
         const val BEACON_MS = 10_000L
         const val ROUTE_MS = 35_000L
         const val AUDIO_ROUTE_STALE_MS = 3_000L

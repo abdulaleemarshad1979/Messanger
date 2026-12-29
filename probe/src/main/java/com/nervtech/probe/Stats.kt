@@ -11,3 +11,29 @@ fun summarize(sentNs: LongArray, backNs: LongArray): String {
     return "sent=${sentNs.size} back=${rtt.size} loss=${"%.1f".format(java.util.Locale.US, loss)}% " +
         "rtt_ms p50=${p(50)} p95=${p(95)} p99=${p(99)} max=${p(100)} longest_gap_ms=${"%.0f".format(java.util.Locale.US, gap)}"
 }
+
+/** One PHY's arrivals since the last [report]. A silence that spans reports keeps growing in longest_gap_ms. */
+class PhyWindow {
+    private val seqs = HashSet<Int>()
+    private val rssi = ArrayList<Int>()
+    private var lastAt = 0L
+    private var gap = 0L
+
+    fun add(seq: Int, signal: Int, atMs: Long) {
+        if (lastAt != 0L) gap = maxOf(gap, atMs - lastAt)
+        lastAt = atMs
+        seqs += seq
+        rssi += signal
+    }
+
+    fun report(nowMs: Long, expected: Int): String {
+        if (lastAt != 0L) gap = maxOf(gap, nowMs - lastAt)
+        val loss = (100 * (expected - seqs.size) / expected).coerceAtLeast(0)
+        val line = "got=${seqs.size}/$expected loss=$loss% longest_gap_ms=${if (lastAt == 0L) "-" else gap} " +
+            "rssi_median=${rssi.sorted().getOrNull(rssi.size / 2) ?: "-"}"
+        seqs.clear()
+        rssi.clear()
+        gap = 0
+        return line
+    }
+}

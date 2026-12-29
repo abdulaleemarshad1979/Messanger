@@ -57,6 +57,8 @@ Relay-to-relay voice is the second thing to test, after phone to phone. It needs
 
 Keep Opus 16 kHz, 12 kbit/s, 20 ms frames, with the AMR-NB fallback (live push-to-talk is Opus only: below Android 10 the 0.14 call is used). Use constant bit rate, so packet lengths do not hint at what is said. Put 3 frames (60 ms) in a packet. Use 8 frames if the probe shows Nearby cannot keep up with 60 ms.
 
+**Since 0.19 live push-to-talk sends each frame once** (still 12 kbit/s, 3 frames of 30 B), because the direct Nearby link measured no loss (section 6). The `prev` field stays in the format and receivers still use it. The rest of this paragraph is why audio was first sent twice.
+
 Keep sending each packet's audio twice. In `sim/voice_loss.py`, 12 kbit/s sent twice scored PESQ 3.52 at 10 % loss against 3.03 for 24 kbit/s with Opus FEC. It repairs a single lost packet, not a run. Nearby BYTES is reliable and ordered, so on a direct link the repeat may repair nothing: if the probe shows no loss, drop it and save 93 B per packet.
 
 ### Packet
@@ -66,8 +68,8 @@ Binary, little endian. First byte `0xA1` cannot be mistaken for JSON (`{`).
 | Bytes | Field |
 |---|---|
 | 0 | `0xA1`: magic and version |
-| 1 | Type (bits 0–2: AUDIO, PING, PONG), START (bit 3), END (bit 4) |
-| 2 | Hop limit. Relays change it, so it is not authenticated |
+| 1 | Type (bits 0–2: AUDIO 1, PING 2, PONG 3), START (bit 3), END (bit 4) |
+| 2 | Unused (there is no hop limit). Not authenticated |
 | 3–6 | Stream id: random, one per talker per call |
 | 7–10 | Sequence, +1 per packet, one counter per type |
 | 11–14 | Media time of the first frame, in 20 ms units (gaps between talk bursts show here) |
@@ -126,8 +128,12 @@ Live push-to-talk in 0.15 does not apply rule 3, where silence is normal. It swi
 
 - Signalling stays in the existing `CALL` packets, which are re-sent until they arrive. RING and ACCEPT carry an ECDH public key and, since 0.15, a voice protocol version; the callee chooses and ACCEPT says which. A peer without a key gets no voice call. A peer without the version, not directly connected, or below Android 10 gets the 0.14 call. Long-term key, signature and codec come with pairing.
 - Audio goes over the Nearby connection the app already holds. No network, address or port is involved.
-- PING every second while nobody talks: keepalive and on-screen round-trip time. Nothing for 3 s: reconnect and keep the same keys and sequence. **Not built**: a dropped connection ends live talk (see Loss), and one `Talk` serves one call, so a sequence number never restarts under a key.
-- Relaying through phones: a relay learns stream id → link from the `CALL` packets passing through it, forwards by stream id and drops duplicates (no hop limit). Until this is built there is no multi-hop live voice.
+- PING every second while nobody talks: keepalive and on-screen round-trip time. Nothing for 3 s: reconnect and keep the same keys and sequence. **Built only for relayed calls** (every second, 8 s of nothing ends live talk). Reconnecting is **not built**: a dropped connection ends live talk (see Loss), and one `Talk` serves one call, so a sequence number never restarts under a key.
+- Relaying through phones (not yet tried on phones; no hop limit):
+  - RING offers voice version 2: live voice, also through relays. A direct callee still answers 1, so direct calls and older apps behave as before.
+  - The two stream ids come from the call id (even = caller, odd = callee), so a relay works them out from the RING passing through, and remembers the Nearby link it came on. The link toward the callee is learned from the first packet coming back. It forwards by stream id to that one link, drops duplicates (bounded memory), never floods, and holds no key (`VoiceRelay.kt`).
+  - Before answering, a callee that is not directly connected sends its key in a `probe` `CALL` signal, then PINGs every 500 ms. A PONG within 3 s proves the path both ways: ACCEPT says 2. Otherwise (an older app on the way, or the ring did not come over Nearby) ACCEPT says 0 and the call is the 0.14 one (`VoicePath.kt`). Older relays drop both the `probe` action and the binary packet, so through them the answer is up to 3 s later.
+  - In a relayed call both ends PING every second. 8 s without a packet from the peer: clips, as for a lost direct link.
 
 ## 4. Push-to-talk first
 
@@ -188,7 +194,7 @@ The probe measures the link only. For mouth to ear, record both phones with a la
 | Nothing lost, 1 s or 2 s stall every 5 s | fail: 10 % and 32 % unheard, audio beyond the 1 s cap is skipped |
 | 5 % or 10 % loss in runs of about 3 packets | fail: the simulated link loses up to 1.32 s in a row and the repeat brings back one packet of it |
 
-Multi-hop rows test the buffer only: live voice is not forwarded yet.
+Multi-hop rows test the buffer only. Forwarding is tested in `app/src/test/java/com/nervtech/sos/core/VoiceRelayTest.kt`, with no radio.
 
 ## 6. Measure first
 
@@ -236,7 +242,7 @@ App call over Bluetooth, same day (Nearby on `ENCRYPTED_BLUETOOTH`, vivo on no W
 1. Probe numbers on two phones, then the probe push-to-talk.
 2. Move the packet and jitter buffer into the app, with ECDH and the "Unverified" state, as live push-to-talk over Nearby.
 3. Pairing and the "Verified" state.
-4. Forwarding through relay phones.
+4. Forwarding through relay phones (built; not yet run on three phones).
 5. Relay-to-relay voice on the radio boards.
 6. Full duplex, only after that, if its gates pass.
 
